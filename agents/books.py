@@ -65,7 +65,16 @@ class AmazonAds:
                 "grant_type": "refresh_token", "refresh_token": self.refresh, "client_id": self.client_id,
                 "client_secret": self.secret}, timeout=30)
             if r.status_code != 200:
-                raise RuntimeError(f"Login with Amazon refused the refresh token (HTTP {r.status_code})")
+                try:
+                    j = r.json() or {}
+                    why = f"{j.get('error', '')}: {j.get('error_description', '')}".strip(": ")
+                except ValueError:
+                    why = ""
+                hint = {"invalid_client": "check AMAZON_ADS_CLIENT_ID and AMAZON_ADS_CLIENT_SECRET",
+                        "invalid_grant": "the refresh token is wrong or revoked: get a new one"}.get(
+                            (why.split(":")[0] if why else ""), "")
+                raise RuntimeError(f"Login with Amazon refused the sign-in (HTTP {r.status_code}"
+                                   + (f", {why[:120]}" if why else "") + ")" + (f": {hint}" if hint else ""))
             self._token = r.json()["access_token"]
         return self._token
 

@@ -174,6 +174,21 @@
     </div>`;
   }
 
+  function booksBody(b, days) {
+    const t = b.totals, bud = b.budget;
+    if (b.status !== "on") return `<div class="banner ${b.status === "error" ? "bad" : "warn"}">${esc(b.setup || "Amazon Ads isn't connected yet.")}</div>`;
+    const tiles = `<div class="kpis">
+        <div class="kpi"><div class="k">Spend</div><div class="v">${t ? money(t.spend) : "—"}</div><div class="d">${t ? num(t.clicks) + " clicks" : "no data yet"}</div></div>
+        <div class="kpi"><div class="k">Sales</div><div class="v">${t ? money(t.sales) : "—"}</div><div class="d">${t ? num(t.orders) + " orders" : "&nbsp;"}</div></div>
+        <div class="kpi"><div class="k">ACoS</div><div class="v">${t && t.acos != null ? pct(t.acos, 0) : "—"}</div><div class="d">spend ÷ sales</div></div>
+        <div class="kpi"><div class="k">Month vs budget</div><div class="v">${bud ? money(bud.mtd) : "—"}</div><div class="d">${bud ? `of ${money(bud.budget)} · ${bud.used_pct}%` : "set AMAZON_ADS_MONTHLY_BUDGET"}</div></div></div>`;
+    const rows = (b.campaigns || []).map(c => `<tr><th scope="row"><span class="dot" style="background:${COLOR[c.app] || "#F0A04B"}"></span>${esc(c.campaign || "?")}<small>${esc(SHORT[c.app] || c.app || "book")}</small></th>
+        <td class="n">${money(c.spend)}</td><td class="n">${num(c.clicks)}</td><td class="n">${num(c.orders)}</td><td class="n">${money(c.sales)}</td><td class="n">${c.acos != null ? pct(c.acos, 0) : "—"}</td></tr>`).join("");
+    return tiles + (rows ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Campaign</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Orders</th><th scope="col" class="n">Sales</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${rows}</tbody></table></div>`
+      : `<p class="sx-check-note">Connected. Amazon prepares reports a few hours after AdBot asks, and new campaigns need a day or two of data.</p>`)
+      + `<p class="sx-check-note">Sales are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets above${b.data_through ? ` · data through ${esc(b.data_through)}` : ""}.</p>`;
+  }
+
   async function viewAds(my) {
     const [d, C] = await Promise.all([api("/api/ads?" + qs()), api("/api/control?" + qs())]); if (my !== seq) return;
     ME.mode = C.mode; setModePill();
@@ -272,6 +287,11 @@
           <tfoot><tr><th scope="row">Total</th><td class="n">${money(T.spend)}</td><td class="n">${num(T.taps)}</td><td class="n">${num(T.installs)}</td><td class="n">${money(T.cpt)}</td><td class="n">${T.acos == null ? "—" : pct(T.acos, 0)}</td></tr></tfoot></table></div>`
         : empty(`Nothing to break down yet. ${noAdsWhy}`), has,
         mixApps.length ? idr("Top app", `${esc(SHORT[mixApps[0]] || mixApps[0])} · ${money(byApp[mixApps[0]])}`) : idr("Status", "NO SPEND YET", "nil"))}
+
+      ${d.books ? fold("adBooks", "📚 BOOKS · AMAZON ADS", d.books.status === "on" ? `last ${d.days} days · read-only` : d.books.status === "error" ? "not connecting" : "off",
+        booksBody(d.books, d.days), true,
+        d.books.totals ? idr("Spend → sales", `${money(d.books.totals.spend)} → ${money(d.books.totals.sales)}${d.books.totals.acos != null ? " · ACoS " + pct(d.books.totals.acos, 0) : ""}`)
+          : idr("Status", d.books.status === "on" ? "WAITING FOR AMAZON" : "OFF", "nil")) : ""}
 
       ${fold("adPace", "BUDGET PACING", `${esc(pace.month || "")} · ${pace.days_left || "—"} of ${pace.days_in_month || "—"} days left`,
         `${C.budget_errors.length ? `<div class="banner warn"><b>Budget changes are blocked.</b> ${esc(C.budget_errors[0])}</div>` : ""}
@@ -1179,7 +1199,7 @@
         ${bk.budget ? `<div class="sx-sig ${{over: "bad", high: "bad", pace: "budget"}[bk.budget.level] || "good"}"><span>🎯 MONTH VS BUDGET</span><b>${money(bk.budget.mtd)} of ${money(bk.budget.budget)}</b><small>${bk.budget.used_pct}% used${bk.budget.projected != null ? ` · on pace for ${money(bk.budget.projected)}` : ""}${bk.budget.data_through ? ` · data through ${esc(bk.budget.data_through)}` : ""}</small></div>` : ""}
         <div class="sx-sig ${(bk.fetch || {}).waiting && bk.fetch.waiting.length ? "budget" : "good"}"><span>📥 REPORTS</span><b>${(bk.fetch || {}).waiting && bk.fetch.waiting.length ? "Amazon is preparing them" : "Up to date"}</b><small>Sales are what readers paid, not your royalty</small></div></div>
         ${(bk.campaigns || []).length ? `<ul class="sx-pls">${bk.campaigns.map(x => `<li class="sx-pl ${x.acos != null && x.acos > .7 ? "bad" : ""}"><b>${esc(x.campaign)}</b><span>${num(x.orders)} orders · 30 days</span><em>${money(x.spend)} → ${money(x.sales)}${x.acos != null ? " · ACoS " + (x.acos * 100).toFixed(0) + "%" : ""}</em></li>`).join("")}</ul>` : ""}`
-        : `<div class="sx-empty"><b>OFF</b>${esc(bk.setup || "Add Amazon Ads API keys on the adbot-hourly job to switch this on.")}</div>`}`;
+        : `<div class="sx-empty"><b>${bk.status === "error" ? "NOT CONNECTING" : "OFF"}</b>${esc(bk.setup || "Add Amazon Ads API keys on the adbot-hourly job to switch this on.")}</div>`}`;
     const wi = wd.issues || [];
     const watch = `<h3 class="h" id="sx-watch">🐕 Watchdog <small>${wi.length ? wi.length + " open" : "all clear"}</small></h3>
       ${wi.length ? `<ul class="sx-pls">${wi.map(i => `<li class="sx-pl ${i.severity === "info" ? "" : "bad"}"><b>${{critical: "🛑", warning: "⚠️"}[i.severity] || "ℹ️"} ${esc(i.text)}</b></li>`).join("")}</ul>`

@@ -386,7 +386,49 @@ async def ads(request: Request):
               "by_app": sorted(by_app, key=lambda b: -b["spend"]), "plan": plan, "pacing": pace, "rebalance": reb,
               "caps": rules.app_caps, "global_cap": rules.global_daily_cap, "auto_rebalance": rules.auto_rebalance,
               "target_acos": rules.target_acos, "max_acos": rules.max_acos, "geo": geo, "geo_untagged_spend": untagged,
-              "dry_run": dry_run()})
+              "dry_run": dry_run(), "books": books_summary(days, app, ch, rules)})
+
+
+def books_summary(days: int, app: str, ch: str, rules) -> dict | None:
+    """Amazon Ads (KDP books), read-only, from control.book_ads. Kept out of the app KPIs and budgets on purpose.
+    Each campaign is tagged to an app by its name (the Rules tab's app match words, e.g. "RNR Book - Auto")."""
+    if ch not in ("all", "Amazon Ads"):
+        return None
+    start = dt.date.today() - dt.timedelta(days=days - 1)
+    out = {"status": "off", "setup": None, "budget": None, "campaigns": [], "totals": None, "data_through": None}
+    with _db_lock:
+        try:
+            last = con().execute("SELECT o.status, o.output, o.error FROM control.agent_outputs o JOIN control.agent_runs r "
+                                 "USING (run_id) WHERE o.agent = 'book_ads' ORDER BY r.started_at DESC LIMIT 1").fetchone()
+            if last and last[0] == "failed":
+                out.update(status="error", setup=f"Amazon Ads didn't connect on the last run: {str(last[2] or '')[:300]}")
+            elif last and last[1]:
+                o = json.loads(last[1])
+                out.update(status=o.get("status", "off"), setup=o.get("setup"), budget=o.get("budget"))
+            rows = con().execute(
+                "SELECT campaign_id, any_value(campaign_name), sum(impressions), sum(clicks), sum(cost), sum(sales), sum(purchases), "
+                "sum(kenp_pages), any_value(currency), max(date) FROM control.book_ads WHERE date >= ? GROUP BY campaign_id "
+                "ORDER BY 5 DESC NULLS LAST", [start]).fetchall()
+        except Exception:  # noqa: BLE001 - tables not created yet
+            rows = []
+    camps = []
+    for cid, name, imp, clk, cost, sales, buys, kenp, ccy, last_day in rows:
+        tag = bot.app_for(name or "", rules) or None
+        if app != "all" and tag != app:
+            continue
+        camps.append({"campaign": name, "app": tag, "impressions": int(imp or 0), "clicks": int(clk or 0),
+                      "spend": round(cost or 0, 2), "sales": round(sales or 0, 2), "orders": int(buys or 0),
+                      "kenp_pages": int(kenp) if kenp is not None else None, "currency": ccy,
+                      "acos": round(cost / sales, 3) if cost and sales else None,
+                      "cpc": round(cost / clk, 2) if cost and clk else None})
+        out["data_through"] = max(out["data_through"] or "", str(last_day)[:10])
+    if camps:
+        t = {k: sum(c[k] for c in camps) for k in ("impressions", "clicks", "spend", "sales", "orders")}
+        t["spend"], t["sales"] = round(t["spend"], 2), round(t["sales"], 2)
+        t["acos"] = round(t["spend"] / t["sales"], 3) if t["sales"] else None
+        out["totals"] = t
+    out["campaigns"] = camps
+    return out
 
 
 @guarded
@@ -916,6 +958,9 @@ async def studio_get(request: Request):
     research = {k: (latest.get(k) or {}).get("output") for k in ("review_miner", "search_ad_watch", "competitor_ad_spy", "test_budget",
                                                                    "profit_tracker", "outcome_tracker", "book_ads", "watchdog",
                                                                    "angle_writer")}
+    if (latest.get("book_ads") or {}).get("status") == "failed":
+        research["book_ads"] = {"status": "error", "setup": "Amazon Ads didn't connect on the last run: "
+                                + str(latest["book_ads"].get("error") or "")[:300]}
     from agents import checklist as achecklist
     from agents import mockups as amockups
     with _db_lock:
