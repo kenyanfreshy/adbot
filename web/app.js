@@ -5,7 +5,7 @@
   const SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound", "Unassigned": "Other"};
   const COLOR = {"Rapid Nursing Review": "var(--rnr)", "CCRN Adult": "var(--ccrn)", "NurseBound": "var(--nb)", "Unassigned": "var(--ink-4)"};
   const HEX = {"Rapid Nursing Review": "#ff6a2b", "CCRN Adult": "#2dd4bf", "NurseBound": "#8b5cf6", "Unassigned": "#5f5770"};
-  const TITLES = {ads: "Ads", revenue: "Revenue", keywords: "Keywords", studio: "Studio", rules: "Bot rules", trading: "Trading", log: "Bot log"};
+  const TITLES = {ads: "Ads", revenue: "Revenue", keywords: "Keywords", books: "Books", studio: "Studio", rules: "Bot rules", trading: "Trading", log: "Bot log"};
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -60,7 +60,7 @@
     const visible = !!ME.trading_live || !!ME.trading_demo;
     const btn = document.querySelector('.tabs button[data-tab="trading"]');
     if (btn) btn.hidden = !visible;
-    document.querySelector(".tabs").style.setProperty("--tabcount", visible ? 7 : 6);
+    document.querySelector(".tabs").style.setProperty("--tabcount", visible ? 8 : 7);
     if (!visible && S.tab === "trading") S.tab = "ads";
   }
   function renderChips() {
@@ -92,7 +92,7 @@
     if (!quiet) v.innerHTML = `<div class="skel"></div><div class="skel" style="margin-top:10px"></div><div class="skel" style="margin-top:10px;height:200px"></div>`;
     if (manual) $("refresh").classList.add("spin");
     try {
-      const fn = {ads: viewAds, revenue: viewRevenue, keywords: viewKeywords, studio: viewStudio, rules: viewRules, trading: viewTrading, log: viewLog}[S.tab];
+      const fn = {ads: viewAds, revenue: viewRevenue, keywords: viewKeywords, books: viewBooks, studio: viewStudio, rules: viewRules, trading: viewTrading, log: viewLog}[S.tab];
       await fn(my);
     } catch (e) {
       if (e.message !== "signin" && my === seq) v.innerHTML = `<div class="banner bad"><b>Couldn't load.</b> ${esc(e.message)}</div>`;
@@ -187,6 +187,24 @@
     return tiles + (rows ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Campaign</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Orders</th><th scope="col" class="n">Sales</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<p class="sx-check-note">Connected. Amazon prepares reports a few hours after AdBot asks, and new campaigns need a day or two of data.</p>`)
       + `<p class="sx-check-note">Sales are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets above${b.data_through ? ` · data through ${esc(b.data_through)}` : ""}.</p>`;
+  }
+
+  async function viewBooks(my) {
+    const b = await api(`/api/books?days=${S.days}&app=${encodeURIComponent(S.app)}`); if (my !== seq) return;
+    const sec = (id, title, n, body, def) => `<details class="fold" id="${id}" ${store.get("adbot-bk-" + id, def) ? "open" : ""}><summary class="h">${title} <small>${n}</small><i class="chev" aria-hidden="true"></i></summary>${body}</details>`;
+    const st = b.status === "on" ? (b.campaigns && b.campaigns.length ? `<span class="schip ok">CONNECTED</span>` : `<span class="schip info">WAITING FOR REPORTS</span>`)
+      : b.status === "error" ? `<span class="schip bad">NOT CONNECTING</span>` : `<span class="schip warn">OFF</span>`;
+    const waiting = (b.fetch && b.fetch.waiting) || [];
+    const terms = (b.terms || []).map(t => `<tr><th scope="row">${esc(t.term)}<small>${esc(t.campaign || "")}</small></th><td class="n">${num(t.clicks)}</td><td class="n">${money(t.spend)}</td><td class="n">${num(t.orders)}</td><td class="n">${t.acos != null ? pct(t.acos, 0) : "—"}</td></tr>`).join("");
+    const list = (o, tone) => Object.entries(o || {}).map(([c, ts]) => `<div class="st-h">${esc(c)}</div><p class="st-p">${ts.map(t => `<em class="sx-term ${tone}">${esc(t)}</em>`).join(" ")}</p>`).join("");
+    const nAdd = Object.values(b.harvest || {}).reduce((s, v) => s + v.length, 0), nNeg = Object.values(b.negatives || {}).reduce((s, v) => s + v.length, 0);
+    $("view").innerHTML = `
+      <div class="card bk-head"><div class="lrow" style="padding:0">📚 Amazon Ads · Sponsored Products ${st}</div>
+        <div class="sub" style="margin-top:6px">Read-only: AdBot downloads Amazon's reports and suggests changes; you make them in Amazon Ads. Book spend is kept out of the app ads and budgets.${b.data_through ? ` Data through ${esc(b.data_through)}.` : ""}${waiting.length ? ` Amazon is preparing ${waiting.length} report(s).` : ""}</div></div>
+      ${booksBody(b, b.days)}
+      ${sec("bkTerms", "Search terms", `${(b.terms || []).length} · last ${b.days} days`, terms ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Search term</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Orders</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${terms}</tbody></table></div>` : `<p class="sx-check-note">Search terms appear once Amazon's reports include clicks.</p>`, true)}
+      ${sec("bkIdeas", "Suggested changes", `${nAdd} to add · ${nNeg} to exclude`, (nAdd || nNeg) ? `${nAdd ? `<div class="st-h">➕ Add as exact keywords (sold a book)</div>${list(b.harvest, "good")}` : ""}${nNeg ? `<div class="st-h">⛔ Add as negatives (many clicks, no sale)</div>${list(b.negatives, "bad")}` : ""}<p class="sx-check-note">The weekly books draft in Studio has a step-by-step checklist with copy buttons.</p>` : `<p class="sx-check-note">Nothing yet. Terms that sell or waste clicks show up here after a week or two of data.</p>`, true)}`;
+    document.querySelectorAll("#view details.fold").forEach(f => f.addEventListener("toggle", () => store.set("adbot-bk-" + f.id, f.open)));
   }
 
   async function viewAds(my) {
@@ -287,11 +305,6 @@
           <tfoot><tr><th scope="row">Total</th><td class="n">${money(T.spend)}</td><td class="n">${num(T.taps)}</td><td class="n">${num(T.installs)}</td><td class="n">${money(T.cpt)}</td><td class="n">${T.acos == null ? "—" : pct(T.acos, 0)}</td></tr></tfoot></table></div>`
         : empty(`Nothing to break down yet. ${noAdsWhy}`), has,
         mixApps.length ? idr("Top app", `${esc(SHORT[mixApps[0]] || mixApps[0])} · ${money(byApp[mixApps[0]])}`) : idr("Status", "NO SPEND YET", "nil"))}
-
-      ${d.books ? fold("adBooks", "📚 BOOKS · AMAZON ADS", d.books.status === "on" ? `last ${d.days} days · read-only` : d.books.status === "error" ? "not connecting" : "off",
-        booksBody(d.books, d.days), true,
-        d.books.totals ? idr("Spend → sales", `${money(d.books.totals.spend)} → ${money(d.books.totals.sales)}${d.books.totals.acos != null ? " · ACoS " + pct(d.books.totals.acos, 0) : ""}`)
-          : idr("Status", d.books.status === "on" ? "WAITING FOR AMAZON" : "OFF", "nil")) : ""}
 
       ${fold("adPace", "BUDGET PACING", `${esc(pace.month || "")} · ${pace.days_left || "—"} of ${pace.days_in_month || "—"} days left`,
         `${C.budget_errors.length ? `<div class="banner warn"><b>Budget changes are blocked.</b> ${esc(C.budget_errors[0])}</div>` : ""}
