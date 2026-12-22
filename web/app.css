@@ -968,3 +968,9 @@ details.fold>summary .chev,.rev .hx-fold .chev{color:var(--sc)}
 .sx-mock.s4x5 img{aspect-ratio:4/5}.sx-mock.s9x16 img{aspect-ratio:9/16}
 .sx-mock small{display:block;padding:4px 6px;font:600 9px var(--mono);color:#8494B2}
 .sx-pl b .schip{display:inline-block;width:auto}
+
+/* Books tab */
+.tabs button[data-tab="books"]{--tc:#F06A4B}
+body[data-tab="books"]{--tc:#F06A4B}
+.bk-head .schip{margin-left:8px}
+@media (max-width:540px){.tabs button{font-size:9.5px;gap:2px}.tabs button svg{width:21px;height:21px}}

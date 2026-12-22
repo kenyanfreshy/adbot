@@ -386,7 +386,34 @@ async def ads(request: Request):
               "by_app": sorted(by_app, key=lambda b: -b["spend"]), "plan": plan, "pacing": pace, "rebalance": reb,
               "caps": rules.app_caps, "global_cap": rules.global_daily_cap, "auto_rebalance": rules.auto_rebalance,
               "target_acos": rules.target_acos, "max_acos": rules.max_acos, "geo": geo, "geo_untagged_spend": untagged,
-              "dry_run": dry_run(), "books": books_summary(days, app, ch, rules)})
+              "dry_run": dry_run()})
+
+
+@guarded
+async def books(request: Request):
+    """The Books tab: Amazon Ads (KDP books), read-only. Kept apart from the app ads, KPIs and budgets."""
+    days, app, _ch, _keep = filters(request)
+    rules = bot.load_rules(con())
+    out = books_summary(days, app, "all", rules) or {}
+    start = dt.date.today() - dt.timedelta(days=days - 1)
+    with _db_lock:
+        try:
+            terms = con().execute(
+                "SELECT search_term, any_value(campaign_name), sum(impressions), sum(clicks), sum(cost), sum(sales), sum(purchases) "
+                "FROM control.book_search_terms WHERE date >= ? GROUP BY search_term ORDER BY 5 DESC NULLS LAST LIMIT 25", [start]).fetchall()
+            last = con().execute("SELECT o.output FROM control.agent_outputs o JOIN control.agent_runs r USING (run_id) "
+                                 "WHERE o.agent = 'book_ads' AND o.status = 'ok' ORDER BY r.started_at DESC LIMIT 1").fetchone()
+        except Exception:  # noqa: BLE001 - tables not created yet
+            terms, last = [], None
+    o = json.loads(last[0]) if last and last[0] else {}
+    tagged = {c["campaign"] for c in out.get("campaigns") or []}
+    out["terms"] = [{"term": t, "campaign": c, "impressions": int(i or 0), "clicks": int(k or 0), "spend": round(s or 0, 2),
+                     "sales": round(sa or 0, 2), "orders": int(b or 0), "acos": round(s / sa, 3) if s and sa else None}
+                    for t, c, i, k, s, sa, b in terms if app == "all" or c in tagged]
+    out["harvest"], out["negatives"] = o.get("harvest") or {}, o.get("negatives") or {}
+    out["fetch"] = o.get("fetch") or {}
+    out["days"] = days
+    return J(out)
 
 
 def books_summary(days: int, app: str, ch: str, rules) -> dict | None:
@@ -1170,6 +1197,7 @@ routes = [
     Route("/api/logout", logout, methods=["POST"]),
     Route("/api/me", me),
     Route("/api/ads", ads),
+    Route("/api/books", books),
     Route("/api/keywords", keywords),
     Route("/api/override", override, methods=["POST"]),
     Route("/api/rules", rules_get, methods=["GET"]),
