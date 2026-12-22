@@ -5,7 +5,7 @@
   const SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound", "Unassigned": "Other"};
   const COLOR = {"Rapid Nursing Review": "var(--rnr)", "CCRN Adult": "var(--ccrn)", "NurseBound": "var(--nb)", "Unassigned": "var(--ink-4)"};
   const HEX = {"Rapid Nursing Review": "#ff6a2b", "CCRN Adult": "#2dd4bf", "NurseBound": "#8b5cf6", "Unassigned": "#5f5770"};
-  const TITLES = {ads: "Ads", revenue: "Revenue", keywords: "Keywords", books: "Books", studio: "Studio", rules: "Bot rules", trading: "Trading", log: "Bot log"};
+  const TITLES = {ads: "Ads", revenue: "Revenue", keywords: "Keywords", studio: "Studio", rules: "Bot rules", trading: "Trading", log: "Bot log"};
 
   const $ = id => document.getElementById(id);
   const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({"&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;"}[c]));
@@ -60,12 +60,15 @@
     const visible = !!ME.trading_live || !!ME.trading_demo;
     const btn = document.querySelector('.tabs button[data-tab="trading"]');
     if (btn) btn.hidden = !visible;
-    document.querySelector(".tabs").style.setProperty("--tabcount", visible ? 8 : 7);
+    document.querySelector(".tabs").style.setProperty("--tabcount", visible ? 7 : 6);
     if (!visible && S.tab === "trading") S.tab = "ads";
   }
   function renderChips() {
-    $("appChips").innerHTML = [["all", "All apps"], ...APPS.map(a => [a, SHORT[a]])].map(([v, l]) =>
-      `<button class="chip" data-v="${esc(v)}" aria-pressed="${S.app === v}">${v !== "all" ? `<i style="background:${COLOR[v]}"></i>` : ""}${esc(l)}</button>`).join("");
+    if (S.app === "books" && S.tab !== "ads") S.app = "all";          // Books is an Ads-tab view only
+    const books = S.tab === "ads" ? [["books", "📚 Books"]] : [];
+    $("appChips").innerHTML = [["all", "All apps"], ...APPS.map(a => [a, SHORT[a]]), ...books].map(([v, l]) =>
+      `<button class="chip${v === "books" ? " chip-books" : ""}" data-v="${esc(v)}" aria-pressed="${S.app === v}">${v !== "all" && v !== "books" ? `<i style="background:${COLOR[v]}"></i>` : ""}${esc(l)}</button>`).join("");
+    if ($("channel")) $("channel").hidden = S.app === "books";
     $("appChips").querySelectorAll("button").forEach(b => b.onclick = () => { S.app = b.dataset.v; save(); renderChips(); load(); });
   }
   $("channel").onchange = () => { S.channel = $("channel").value; save(); load(); };
@@ -79,6 +82,7 @@
     document.querySelectorAll(".tabs button").forEach(b => { if (b.dataset.tab === S.tab) b.setAttribute("aria-current", "page"); else b.removeAttribute("aria-current"); });
     $("title").textContent = TITLES[S.tab];
     $("filters").hidden = !(S.tab === "ads" || S.tab === "keywords");
+    renderChips();
     ($("app") || window).scrollTo({top: 0});   // the app frame is the scroller (keeps the edge scroll bar hidden)
     clearInterval(tradingTimer);
     if (S.tab === "trading") tradingTimer = setInterval(() => { if (document.visibilityState === "visible") load(false, true); }, 60000);
@@ -92,7 +96,7 @@
     if (!quiet) v.innerHTML = `<div class="skel"></div><div class="skel" style="margin-top:10px"></div><div class="skel" style="margin-top:10px;height:200px"></div>`;
     if (manual) $("refresh").classList.add("spin");
     try {
-      const fn = {ads: viewAds, revenue: viewRevenue, keywords: viewKeywords, books: viewBooks, studio: viewStudio, rules: viewRules, trading: viewTrading, log: viewLog}[S.tab];
+      const fn = {ads: viewAds, revenue: viewRevenue, keywords: viewKeywords, studio: viewStudio, rules: viewRules, trading: viewTrading, log: viewLog}[S.tab];
       await fn(my);
     } catch (e) {
       if (e.message !== "signin" && my === seq) v.innerHTML = `<div class="banner bad"><b>Couldn't load.</b> ${esc(e.message)}</div>`;
@@ -186,11 +190,11 @@
         <td class="n">${money(c.spend)}</td><td class="n">${num(c.clicks)}</td><td class="n">${num(c.orders)}</td><td class="n">${money(c.sales)}</td><td class="n">${c.acos != null ? pct(c.acos, 0) : "—"}</td></tr>`).join("");
     return tiles + (rows ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Campaign</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Orders</th><th scope="col" class="n">Sales</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${rows}</tbody></table></div>`
       : `<p class="sx-check-note">Connected. Amazon prepares reports a few hours after AdBot asks, and new campaigns need a day or two of data.</p>`)
-      + `<p class="sx-check-note">Sales are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets above${b.data_through ? ` · data through ${esc(b.data_through)}` : ""}.</p>`;
+      + `<p class="sx-check-note">Sales are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets${b.data_through ? ` · data through ${esc(b.data_through)}` : ""}.</p>`;
   }
 
   async function viewBooks(my) {
-    const b = await api(`/api/books?days=${S.days}&app=${encodeURIComponent(S.app)}`); if (my !== seq) return;
+    const b = await api(`/api/books?days=${S.days}&app=all`); if (my !== seq) return;
     const sec = (id, title, n, body, def) => `<details class="fold" id="${id}" ${store.get("adbot-bk-" + id, def) ? "open" : ""}><summary class="h">${title} <small>${n}</small><i class="chev" aria-hidden="true"></i></summary>${body}</details>`;
     const st = b.status === "on" ? (b.campaigns && b.campaigns.length ? `<span class="schip ok">CONNECTED</span>` : `<span class="schip info">WAITING FOR REPORTS</span>`)
       : b.status === "error" ? `<span class="schip bad">NOT CONNECTING</span>` : `<span class="schip warn">OFF</span>`;
@@ -208,6 +212,7 @@
   }
 
   async function viewAds(my) {
+    if (S.app === "books") return viewBooks(my);
     const [d, C] = await Promise.all([api("/api/ads?" + qs()), api("/api/control?" + qs())]); if (my !== seq) return;
     ME.mode = C.mode; setModePill();
     const T = d.kpis, P = d.prev;
