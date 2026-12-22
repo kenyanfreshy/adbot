@@ -190,6 +190,11 @@ def render(f: dict, local: dt.datetime, dry_run: bool, summary: str | None) -> s
         L += ["", "<b>Books</b> · Amazon Ads"]
         L.append(f"7 days: {_m(w.get('spend'), bc)} spent · {_m(w.get('sales'), bc)} sales · {w.get('orders', 0)} orders"
                  + (f" · ACoS {w['acos'] * 100:.0f}%" if w.get("acos") is not None else ""))
+        bb = bk.get("budget") or {}
+        if bb:
+            L.append(f"Month: {_m(bb.get('mtd'), bc)} of {_m(bb.get('budget'), bc)} ({bb.get('used_pct', 0)}%)"
+                     + (f" · on pace for {_m(bb['projected'], bc)}" if bb.get("projected") is not None else "")
+                     + (" ⚠️" if bb.get("level") in ("pace", "high", "over") else ""))
         n_add, n_neg = sum(map(len, (bk.get("harvest") or {}).values())), sum(map(len, (bk.get("negatives") or {}).values()))
         if n_add or n_neg:
             L.append(f"{n_add} search term(s) to add as keywords, {n_neg} to exclude (Studio)")

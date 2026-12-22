@@ -71,6 +71,8 @@ services:
         sync: false
       - key: AMAZON_ADS_REGION         # na (US, CA, MX, BR) | eu (UK, DE, ...) | fe (JP, AU)
         value: na
+      - key: AMAZON_ADS_MONTHLY_BUDGET # book ads budget per month (USD): alerts at pace / 80% / 100%; alert only
+        value: "200"
       # Apple Search Ads (Settings > API in Apple Search Ads)
       - key: ASA_CLIENT_ID
         sync: false

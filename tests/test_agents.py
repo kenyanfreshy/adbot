@@ -474,6 +474,22 @@ class PhasesPureTests(unittest.TestCase):
         self.assertEqual(len(mockups.for_brief({"images": [{}, {}]})), 6)
 
 
+class BookBudgetPureTests(unittest.TestCase):
+    def test_levels_and_projection(self):
+        from agents.books import budget_status
+        d = dt.date(2026, 12, 22)
+        self.assertIsNone(budget_status(50, None, d, d))
+        ok = budget_status(40, 200, d, dt.date(2026, 12, 21))
+        self.assertEqual((ok["level"], ok["days_seen"], ok["projected"]), ("ok", 21, round(40 / 21 * 31, 2)))
+        self.assertEqual(budget_status(150, 200, d, dt.date(2026, 12, 21))["level"], "pace")   # 150/21*31 = 221 > 220
+        self.assertEqual(budget_status(165, 200, d, dt.date(2026, 12, 21))["level"], "high")
+        self.assertEqual(budget_status(200, 200, d, dt.date(2026, 12, 21))["level"], "over")
+        early = budget_status(60, 200, dt.date(2026, 12, 3), dt.date(2026, 12, 2))
+        self.assertEqual(early["level"], "ok")                                                 # too few days to call a pace
+        stale = budget_status(0, 200, d, dt.date(2026, 11, 30))
+        self.assertEqual((stale["days_seen"], stale["projected"], stale["data_through"]), (0, None, None))
+
+
 class FakeHTTP:
     """Records calls; answers like Login with Amazon and the Amazon Ads API."""
     def __init__(self, dup=False):
@@ -621,5 +637,16 @@ class PhasesOnDataTests(_OnData):
         book = studio.items(self.con, kind="book")
         self.assertEqual(len(book), 1)
         self.assertIn("nothing is sent to Amazon", book[0]["content"]["launch"])
+        self.assertIsNone(out["budget"])                                             # no AMAZON_ADS_MONTHLY_BUDGET set
+        res, t = self._run(["book_ads"], env={**env, "AMAZON_ADS_MONTHLY_BUDGET": "25"}, clients={"amazon_ads": fake},
+                           now=NOW + dt.timedelta(hours=8))
+        b = res["agents"]["book_ads"]["output"]["budget"]
+        self.assertEqual((b["mtd"] > 0, b["budget"]), (True, 25.0))
+        if b["level"] != "ok":
+            self.assertEqual(len(t.sent), 1)
+            self.assertIn("Book ads", t.sent[0])
+            res, t = self._run(["book_ads"], env={**env, "AMAZON_ADS_MONTHLY_BUDGET": "25"}, clients={"amazon_ads": fake},
+                               now=NOW + dt.timedelta(hours=12))
+            self.assertEqual(t.sent, [])                                             # once per level per month
         # book spend never reaches the app ads table the budgets and engine read
         self.assertEqual(self.con.execute("SELECT count(*) FROM ads.ad_performance WHERE channel ILIKE '%amazon%'").fetchone()[0], 0)

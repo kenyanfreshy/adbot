@@ -5,6 +5,8 @@ Book Ads (phase 10): Amazon Ads (Sponsored Products) for your KDP books. READ-ON
                 approved Amazon Ads API app), optional AMAZON_ADS_PROFILE_ID and AMAZON_ADS_REGION (na | eu | fe; na).
   Reports       Amazon makes reports asynchronously (minutes to hours). Once a day this agent asks for two daily
                 reports for the last 14 days: campaigns, and search terms. A later run downloads them when ready.
+  Budget        AMAZON_ADS_MONTHLY_BUDGET (e.g. 200): month-to-date spend vs that budget, with a projection; one
+                Telegram alert each when on pace to pass it, at 80% and at 100%. Alert only, never a change.
   Storage       control.book_ads and control.book_search_terms, apart from the app ads on purpose: book spend never
                 enters the app budgets, the Rules tab limits or the decision engine.
   Analysis      spend, sales and ACoS (spend ÷ sales) per campaign; search terms that sold a book but aren't keywords
@@ -211,6 +213,53 @@ def analyse(con, today: dt.date) -> dict:
     return out
 
 
+BUDGET_STATE = "books.budget_alerts"
+
+
+def budget_status(mtd: float, budget: float | None, today: dt.date, data_through: dt.date | None) -> dict | None:
+    """Month-to-date book spend against the monthly budget, with a straight-line projection. Pure, for tests.
+    `data_through` is the last day Amazon reported (reports run a day or so behind)."""
+    if not budget or budget <= 0:
+        return None
+    import calendar
+    days_in_month = calendar.monthrange(today.year, today.month)[1]
+    first = today.replace(day=1)
+    through = data_through if (data_through and data_through >= first) else None
+    days_seen = (through - first).days + 1 if through else 0
+    projected = round(mtd / days_seen * days_in_month, 2) if days_seen else None
+    used = mtd / budget
+    level = "over" if used >= 1 else ("high" if used >= 0.8 else ("pace" if projected is not None and projected > budget * 1.1 and days_seen >= 5 else "ok"))
+    return {"budget": round(budget, 2), "mtd": round(mtd, 2), "used_pct": round(used * 100), "projected": projected,
+            "data_through": through.isoformat() if through else None, "days_seen": days_seen, "level": level,
+            "month": today.strftime("%Y-%m")}
+
+
+def _budget_alert(ctx, st: dict) -> str | None:
+    """One Telegram alert per level per month (pace → 80% → 100%). Alert only: AdBot never changes Amazon budgets."""
+    from control import state as cstate
+    from control.alerts import Alerter
+    if not st or st["level"] == "ok" or not ctx.send:
+        return None
+    sent = cstate.get(ctx.con, BUDGET_STATE) or {}
+    done = set(sent.get(st["month"], []))
+    if st["level"] in done:
+        return "already sent"
+    sev = {"pace": "info", "high": "warning", "over": "critical"}[st["level"]]
+    title = {"pace": "Book ads on pace to pass the monthly budget",
+             "high": "Book ads at 80% of the monthly budget",
+             "over": "Book ads reached the monthly budget"}[st["level"]]
+    body = (f"Amazon Ads (books), {st['month']}: ${st['mtd']:.2f} of ${st['budget']:.2f} spent ({st['used_pct']}%), "
+            f"Amazon data through {st['data_through']}."
+            + (f" On pace for about ${st['projected']:.2f} this month." if st.get("projected") is not None else "")
+            + " AdBot doesn't change Amazon budgets: lower the campaigns' daily budgets in Amazon Ads if needed.")
+    status = Alerter(ctx.con, ctx.transport, ctx.rules, clock=lambda: ctx.now).send(
+        "budget", sev, f"bookbudget:{st['month']}:{st['level']}", title, body)
+    if status in ("delivered", "logged", "disabled"):
+        done.add(st["level"])
+        cstate.put(ctx.con, BUDGET_STATE, {st["month"]: sorted(done)}, by="agents")
+    return status
+
+
 def book_ads(ctx) -> dict:
     env = ctx.environ
     if not configured(env):
@@ -227,5 +276,15 @@ def book_ads(ctx) -> dict:
                              {"harvest": a["harvest"], "negatives": a["negatives"], "window_end": a["window_end"],
                               "launch": "Draft only: nothing is sent to Amazon. Use the checklist to add them yourself."}, now=ctx.now)
         studio.mark_done(ctx, "book_ads_draft")
-    return {"status": "on", "fetch": fetched, "drafted": drafted, **a}
+    month_start = ctx.today.replace(day=1)
+    mtd, through = ctx.con.execute("SELECT sum(cost), max(date) FROM control.book_ads WHERE date >= ?", [month_start]).fetchone()
+    if isinstance(through, str):
+        through = dt.date.fromisoformat(through[:10])
+    try:
+        cap = float(env.get("AMAZON_ADS_MONTHLY_BUDGET") or 0) or None
+    except ValueError:
+        cap = None
+    budget = budget_status(float(mtd or 0), cap, ctx.today, through)
+    alert = _budget_alert(ctx, budget) if budget else None
+    return {"status": "on", "fetch": fetched, "drafted": drafted, "budget": budget, "budget_alert": alert, **a}
 
