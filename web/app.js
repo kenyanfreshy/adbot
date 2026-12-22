@@ -934,7 +934,17 @@
   }
 
   async function viewRevenue(my) {
-    const d = await api("/api/revenue"); if (my !== seq) return;
+    const [d, bk] = await Promise.all([api("/api/revenue"), api("/api/books?days=30&app=all").catch(() => null)]); if (my !== seq) return;
+    const bt = (bk && bk.totals) || null;
+    const booksFold = bk ? `<details class="fold hx-fold" id="bookRevFold" ${store.get("adbot-bookrev-open", true) ? "open" : ""}>
+        <summary class="hx-h"><span>📚 BOOKS · AMAZON</span><small>${bk.status === "on" ? "last 30 days · from Amazon Ads" : bk.status === "error" ? "not connecting" : "off"}</small><i class="chev" aria-hidden="true"></i></summary>
+        ${bk.status !== "on" ? `<div class="banner ${bk.status === "error" ? "bad" : "warn"}">${esc(bk.setup || "Amazon Ads isn't connected yet.")}</div>` : `<div class="kpis">
+          <div class="kpi"><div class="k">Book sales</div><div class="v">${bt ? money(bt.sales) : "—"}</div><div class="d">${bt ? num(bt.orders) + " orders from ads" : "no data yet"}</div></div>
+          <div class="kpi"><div class="k">KENP pages</div><div class="v">${(bk.campaigns || []).some(c => c.kenp_pages != null) ? num((bk.campaigns || []).reduce((s, c) => s + (c.kenp_pages || 0), 0)) : "—"}</div><div class="d">Kindle Unlimited reads</div></div>
+          <div class="kpi"><div class="k">Ad spend</div><div class="v">${bt ? money(bt.spend) : "—"}</div><div class="d">${bk.budget ? `month ${money(bk.budget.mtd)} of ${money(bk.budget.budget)}` : "&nbsp;"}</div></div>
+          <div class="kpi"><div class="k">Return on ad spend</div><div class="v">${bt && bt.spend ? (bt.sales / bt.spend).toFixed(2) + "x" : "—"}</div><div class="d">sales ÷ ad spend</div></div></div>
+          <p class="sx-check-note">These are sales Amazon credits to your ads, at the price readers paid, not your KDP royalty. Organic book sales and royalties are in your KDP reports, which AdBot can't read yet.${bk.data_through ? ` Data through ${esc(bk.data_through)}.` : ""}</p>`}
+      </details>` : "";
     const isStore = s => s.platform === "apple_app_store" || s.platform === "google_play";
     const stores = d.sources.filter(isStore), ads = d.sources.filter(s => !isStore(s));
     const anyStore = stores.some(s => srcState(s) === "on");
@@ -1051,6 +1061,7 @@
           </form>
           </details></article>`; }).join("")}</div>
 
+      ${booksFold}
       <details class="fold hx-fold" id="adsFold" ${store.get("adbot-adplat-open", false) ? "open" : ""}>
         <summary class="hx-h"><span>AD PLATFORMS</span><small>${ads.filter(x => srcState(x) === "on").length}/${ads.length} linked${ads.some(x => srcState(x) === "err") ? " · " + ads.filter(x => srcState(x) === "err").length + " error" : ""}</small><i class="chev" aria-hidden="true"></i></summary>
         <div class="src-grid two">${ads.map(srcCard).join("")}</div>
@@ -1058,6 +1069,7 @@
       <p class="hx-foot">READ-ONLY · NOTHING HERE CHANGES STORE PRODUCTS, PRICES OR PURCHASES</p>
     </div>`;
     mountRace(d, store.get("adbot-race-open", true));
+    if ($("bookRevFold")) $("bookRevFold").addEventListener("toggle", e => store.set("adbot-bookrev-open", e.target.open));
     document.querySelectorAll("[data-edit]").forEach(b => b.onclick = e => {
       e.preventDefault(); e.stopPropagation();   // the button sits in the card header: don't also fold/unfold the card
       const f = document.querySelector(`.idform[data-app="${b.dataset.edit}"]`); f.hidden = !f.hidden; b.textContent = f.hidden ? "Edit IDs" : "Close";
