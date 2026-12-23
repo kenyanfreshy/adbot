@@ -975,3 +975,23 @@ body[data-tab="books"]{--tc:#F06A4B}
 .bk-head .schip{margin-left:8px}
 .chip.chip-books{border-color:rgba(240,106,75,.5);color:#FFB49F}
 .chip.chip-books[aria-pressed="true"]{background:linear-gradient(135deg,rgba(240,106,75,.35),rgba(224,36,195,.2));color:#fff;box-shadow:0 0 14px rgba(240,106,75,.35)}
+
+/* Books: campaigns and search terms as boxed cards instead of a loose table */
+.bk-sec{margin:16px 2px 8px;font:700 10px var(--hud);letter-spacing:.16em;text-transform:uppercase;color:#FFB49F}
+.bk-sec small{font:500 11px var(--sans,inherit);letter-spacing:0;text-transform:none;color:var(--ink-3);margin-left:6px}
+.bk-list{display:grid;gap:10px;margin-top:10px}
+@media (min-width:900px){ .bk-list{grid-template-columns:1fr 1fr} }
+.bk-card{position:relative;border:1px solid color-mix(in srgb,var(--hue) 35%,rgba(255,255,255,.08));border-radius:16px;padding:12px 12px 10px;
+  background:linear-gradient(160deg,color-mix(in srgb,var(--hue) 12%,transparent),rgba(15,23,42,.94) 60%)}
+.bk-card::before{content:"";position:absolute;left:14px;right:14px;top:0;height:2px;border-radius:2px;background:var(--hue);opacity:.8}
+.bk-top{display:flex;align-items:center;gap:8px;min-width:0;margin-bottom:10px}
+.bk-top .dot{width:8px;height:8px;border-radius:50%;flex:none;background:var(--hue);box-shadow:0 0 8px var(--hue)}
+.bk-name{flex:1;min-width:0;font-size:14.5px;font-weight:700;color:#fff;line-height:1.25;overflow-wrap:anywhere}
+.bk-tag{flex:none;font:700 10px var(--hud);letter-spacing:.08em;padding:3px 8px;border-radius:999px;color:var(--hue);
+  border:1px solid color-mix(in srgb,var(--hue) 45%,transparent);background:color-mix(in srgb,var(--hue) 12%,transparent);max-width:45%;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.bk-stats{display:grid;grid-template-columns:repeat(var(--n,5),minmax(0,1fr));gap:6px}
+.bk-stat{background:rgba(255,255,255,.04);border:1px solid rgba(255,255,255,.07);border-radius:10px;padding:7px 4px;text-align:center;min-width:0}
+.bk-stat span{display:block;font:700 8.5px var(--hud);letter-spacing:.12em;text-transform:uppercase;color:var(--ink-3)}
+.bk-stat b{display:block;margin-top:4px;font:700 13px var(--mono);color:#fff;font-variant-numeric:tabular-nums;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.bk-note{margin-top:12px;padding:10px 12px;border-radius:12px;border:1px solid rgba(255,255,255,.08);background:rgba(255,255,255,.03);font-size:12px;line-height:1.45;color:#9AA7C0}
+.bk-note b{color:#fff}.bk-note span{display:block;margin-top:4px;color:#7D8BA6}

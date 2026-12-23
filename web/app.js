@@ -186,11 +186,17 @@
         <div class="kpi"><div class="k">Sales</div><div class="v">${t ? money(t.sales) : "—"}</div><div class="d">${t ? num(t.orders) + " orders" : "&nbsp;"}</div></div>
         <div class="kpi"><div class="k">ACoS</div><div class="v">${t && t.acos != null ? pct(t.acos, 0) : "—"}</div><div class="d">spend ÷ sales</div></div>
         <div class="kpi"><div class="k">Month vs budget</div><div class="v">${bud ? money(bud.mtd) : "—"}</div><div class="d">${bud ? `of ${money(bud.budget)} · ${bud.used_pct}%` : "set AMAZON_ADS_MONTHLY_BUDGET"}</div></div></div>`;
-    const rows = (b.campaigns || []).map(c => `<tr><th scope="row"><span class="dot" style="background:${COLOR[c.app] || "#F0A04B"}"></span>${esc(c.campaign || "?")}<small>${esc(SHORT[c.app] || c.app || "book")}</small></th>
-        <td class="n">${money(c.spend)}</td><td class="n">${num(c.clicks)}</td><td class="n">${num(c.orders)}</td><td class="n">${money(c.sales)}</td><td class="n">${c.acos != null ? pct(c.acos, 0) : "—"}</td></tr>`).join("");
-    return tiles + (rows ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Campaign</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Orders</th><th scope="col" class="n">Sales</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${rows}</tbody></table></div>`
-      : `<p class="sx-check-note">Connected. Amazon prepares reports a few hours after AdBot asks, and new campaigns need a day or two of data.</p>`)
-      + `<p class="sx-check-note">Sales are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets${b.data_through ? ` · data through ${esc(b.data_through)}` : ""}.</p>`;
+    const cards = (b.campaigns || []).map(c => bkCard(c.campaign || "?", SHORT[c.app] || c.app || "Book", COLOR[c.app],
+        [["Spend", money(c.spend)], ["Clicks", num(c.clicks)], ["Orders", num(c.orders)], ["Sales", money(c.sales)], ["ACoS", c.acos != null ? pct(c.acos, 0) : "—"]])).join("");
+    return tiles + (cards ? `<div class="bk-sec">Campaigns <small>${(b.campaigns || []).length} · last ${days} days</small></div><div class="bk-list">${cards}</div>`
+      : `<div class="bk-note">Connected. Amazon prepares reports a few hours after AdBot asks, and new campaigns need a day or two of data.</div>`)
+      + `<div class="bk-note"><b>Sales</b> are what readers paid, not your royalty. Book spend is kept out of the app totals and budgets.${b.data_through ? ` <span>Data through ${esc(b.data_through)}</span>` : ""}</div>`;
+  }
+
+  // one boxed card per campaign / search term: name + tag on top, a row of labelled stat boxes below
+  function bkCard(name, tag, hue, stats) {
+    return `<div class="bk-card" style="--hue:${hue || "#F0A04B"}"><div class="bk-top"><span class="dot"></span><b class="bk-name">${esc(name)}</b>${tag ? `<span class="bk-tag">${esc(tag)}</span>` : ""}</div>
+      <div class="bk-stats" style="--n:${stats.length}">${stats.map(([k, v]) => `<div class="bk-stat"><span>${k}</span><b>${v}</b></div>`).join("")}</div></div>`;
   }
 
   async function viewBooks(my) {
@@ -199,14 +205,15 @@
     const st = b.status === "on" ? (b.campaigns && b.campaigns.length ? `<span class="schip ok">CONNECTED</span>` : `<span class="schip info">WAITING FOR REPORTS</span>`)
       : b.status === "error" ? `<span class="schip bad">NOT CONNECTING</span>` : `<span class="schip warn">OFF</span>`;
     const waiting = (b.fetch && b.fetch.waiting) || [];
-    const terms = (b.terms || []).map(t => `<tr><th scope="row">${esc(t.term)}<small>${esc(t.campaign || "")}</small></th><td class="n">${num(t.clicks)}</td><td class="n">${money(t.spend)}</td><td class="n">${num(t.orders)}</td><td class="n">${t.acos != null ? pct(t.acos, 0) : "—"}</td></tr>`).join("");
+    const terms = (b.terms || []).map(t => bkCard(t.term, t.campaign || "", null,
+        [["Clicks", num(t.clicks)], ["Spend", money(t.spend)], ["Orders", num(t.orders)], ["ACoS", t.acos != null ? pct(t.acos, 0) : "—"]])).join("");
     const list = (o, tone) => Object.entries(o || {}).map(([c, ts]) => `<div class="st-h">${esc(c)}</div><p class="st-p">${ts.map(t => `<em class="sx-term ${tone}">${esc(t)}</em>`).join(" ")}</p>`).join("");
     const nAdd = Object.values(b.harvest || {}).reduce((s, v) => s + v.length, 0), nNeg = Object.values(b.negatives || {}).reduce((s, v) => s + v.length, 0);
     $("view").innerHTML = `
       <div class="card bk-head"><div class="lrow" style="padding:0">📚 Amazon Ads · Sponsored Products ${st}</div>
         <div class="sub" style="margin-top:6px">Read-only: AdBot downloads Amazon's reports and suggests changes; you make them in Amazon Ads. Book spend is kept out of the app ads and budgets.${b.data_through ? ` Data through ${esc(b.data_through)}.` : ""}${waiting.length ? ` Amazon is preparing ${waiting.length} report(s).` : ""}</div></div>
       ${booksBody(b, b.days)}
-      ${sec("bkTerms", "Search terms", `${(b.terms || []).length} · last ${b.days} days`, terms ? `<div class="xt-wrap"><table class="xt"><thead><tr><th scope="col">Search term</th><th scope="col" class="n">Clicks</th><th scope="col" class="n">Spend</th><th scope="col" class="n">Orders</th><th scope="col" class="n">ACoS</th></tr></thead><tbody>${terms}</tbody></table></div>` : `<p class="sx-check-note">Search terms appear once Amazon's reports include clicks.</p>`, true)}
+      ${sec("bkTerms", "Search terms", `${(b.terms || []).length} · last ${b.days} days`, terms ? `<div class="bk-list">${terms}</div>` : `<div class="bk-note">Search terms appear once Amazon's reports include clicks.</div>`, true)}
       ${sec("bkIdeas", "Suggested changes", `${nAdd} to add · ${nNeg} to exclude`, (nAdd || nNeg) ? `${nAdd ? `<div class="st-h">➕ Add as exact keywords (sold a book)</div>${list(b.harvest, "good")}` : ""}${nNeg ? `<div class="st-h">⛔ Add as negatives (many clicks, no sale)</div>${list(b.negatives, "bad")}` : ""}<p class="sx-check-note">The weekly books draft in Studio has a step-by-step checklist with copy buttons.</p>` : `<p class="sx-check-note">Nothing yet. Terms that sell or waste clicks show up here after a week or two of data.</p>`, true)}`;
     document.querySelectorAll("#view details.fold").forEach(f => f.addEventListener("toggle", () => store.set("adbot-bk-" + f.id, f.open)));
   }
