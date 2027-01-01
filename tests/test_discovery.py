@@ -1,6 +1,6 @@
 """Campaign discovery, campaign-name matching, the Keywords tab's empty states and Google Play header variants.
 
-  * Apple Ads: campaigns, ad groups and targeting keywords are listed from the Campaign Management API, so ones
+  * Apple Ads: campaigns, ad groups and targeting keywords are listed from the Apple Ads Platform API, so ones
     with no activity are still recorded (control.campaign_map, control.ad_entities) and shown with zero metrics.
   * Campaign names with en dashes, hyphens, pipes and underscores map to the right app; NurseBound "Intl"
     campaigns take their country list from the campaign's own countries.
@@ -37,75 +37,93 @@ ORG = "22866090"
 # The org as described on 2026-11-19 (ids and names real, everything else made up).
 CAMPAIGNS = [
     {"id": 2145125761, "name": "RNR – US – Search Results", "status": "ENABLED", "displayStatus": "RUNNING",
-     "countriesOrRegions": ["US"], "supplySources": ["APPSTORE_SEARCH_RESULTS"], "deleted": False},
+     "targeting": {"countryOrRegion": {"include": ["US"]}, "supplyPlacement": {"include": ["APPSTORE_SEARCH_RESULTS"]}},
+     "dailyBudget": {"value": {"amount": "5.00", "currency": "USD"}}, "deleted": False},
     {"id": 2145126611, "name": "NurseBound – Intl – Search Results", "status": "ENABLED", "displayStatus": "RUNNING",
-     "countriesOrRegions": ["PH", "IN", "NG", "KE", "GH", "ZA", "GB", "CA", "AU", "NZ"],
-     "supplySources": ["APPSTORE_SEARCH_RESULTS"], "deleted": False},
+     "targeting": {"countryOrRegion": {"include": ["PH", "IN", "NG", "KE", "GH", "ZA", "GB", "CA", "AU", "NZ"]}, "supplyPlacement": {"include": ["APPSTORE_SEARCH_RESULTS"]}},
+     "dailyBudget": {"value": {"amount": "5.00", "currency": "USD"}}, "deleted": False},
     {"id": 2145127351, "name": "CCRN – US – Search Results", "status": "ENABLED", "displayStatus": "RUNNING",
-     "countriesOrRegions": ["US"], "supplySources": ["APPSTORE_SEARCH_RESULTS"], "deleted": False},
+     "targeting": {"countryOrRegion": {"include": ["US"]}, "supplyPlacement": {"include": ["APPSTORE_SEARCH_RESULTS"]}},
+     "dailyBudget": {"value": {"amount": "5.00", "currency": "USD"}}, "deleted": False},
     {"id": 2144252473, "name": "VitalSync_SearchTab_Awareness_US", "status": "PAUSED", "displayStatus": "ON_HOLD",
-     "countriesOrRegions": ["US"], "supplySources": ["APPSTORE_SEARCH_TAB"], "deleted": False},
+     "targeting": {"countryOrRegion": {"include": ["US"]}, "supplyPlacement": {"include": ["APPSTORE_SEARCH_TAB"]}},
+     "dailyBudget": {"value": {"amount": "5.00", "currency": "USD"}}, "deleted": False},
 ]
 ADGROUPS = {2145125761: [{"id": 11, "name": "Exact", "status": "ENABLED", "displayStatus": "RUNNING"}],
             2145126611: [{"id": 21, "name": "Exact", "status": "ENABLED", "displayStatus": "RUNNING"},
                          {"id": 22, "name": "Old", "status": "PAUSED", "deleted": True}],
             2145127351: [{"id": 31, "name": "Exact", "status": "ENABLED", "displayStatus": "RUNNING"}],
             2144252473: [{"id": 41, "name": "Tab", "status": "ENABLED"}]}
-KEYWORDS = {11: [{"id": 111, "text": "nclex rn", "status": "ACTIVE", "matchType": "EXACT"},
-                 {"id": 112, "text": "nclex practice questions", "status": "ACTIVE", "matchType": "EXACT"}],
-            21: [{"id": 211, "text": "nurse jobs abroad", "status": "ACTIVE", "matchType": "BROAD"},
+KEYWORDS = {11: [{"id": 111, "text": "nclex rn", "status": "ENABLED", "matchType": "EXACT"},
+                 {"id": 112, "text": "nclex practice questions", "status": "ENABLED", "matchType": "EXACT"}],
+            21: [{"id": 211, "text": "nurse jobs abroad", "status": "ENABLED", "matchType": "BROAD"},
                  {"id": 212, "text": "old keyword", "status": "PAUSED", "matchType": "EXACT", "deleted": True}],
-            31: [{"id": 311, "text": "ccrn exam prep", "status": "ACTIVE", "matchType": "EXACT"}]}
+            31: [{"id": 311, "text": "ccrn exam prep", "status": "ENABLED", "matchType": "EXACT"}]}
 
 
 class FakeApple:
-    """The Campaign Management API v5, as far as the importer uses it. Records every call."""
+    """The Apple Ads Platform API v1, as far as AdBot uses it. Records every call."""
 
-    def __init__(self, campaigns=CAMPAIGNS, activity=None, fail_adgroups=()):
+    def __init__(self, campaigns=CAMPAIGNS, activity=None, fail_adgroups=(), accounts=(int(ORG),), totals=True):
         self.campaigns, self.activity, self.fail_adgroups = campaigns, activity or {}, set(fail_adgroups)
-        self.calls = []
+        self.accounts, self.totals, self.calls = accounts, totals, []
 
-    @staticmethod
-    def page(items, params):
-        off, lim = int(params.get("offset", 0)), int(params.get("limit", 1000))
-        return {"data": items[off:off + lim], "pagination": {"totalResults": len(items), "startIndex": off, "itemsPerPage": lim}}
+    def page(self, items, body):
+        pg = body["pagination"]
+        rows = items[pg["offset"]:pg["offset"] + pg["pageSize"]]
+        return rows, {"offset": pg["offset"], "pageSize": len(rows), **({"totalCount": len(items)} if self.totals else {})}
 
     def __call__(self, method, url, **kw):
         self.calls.append((method, url, kw))
-        assert kw.get("headers", {}).get("X-AP-Context") == f"orgId={ORG}", kw.get("headers")
-        path = url.split("/api/v5", 1)[1]
-        parts = path.strip("/").split("/")
-        params = kw.get("params") or {}
-        if method == "GET" and parts == ["campaigns"]:
-            return Resp(self.page(self.campaigns, params))
-        if method == "GET" and len(parts) == 3 and parts[2] == "adgroups":
-            cid = int(parts[1])
-            if cid in self.fail_adgroups:
-                raise RuntimeError(f"GET {url} -> 500: boom")
-            return Resp(self.page(ADGROUPS.get(cid, []), params))
-        if method == "GET" and len(parts) == 5 and parts[4] == "targetingkeywords":
-            return Resp(self.page(KEYWORDS.get(int(parts[3]), []), params))
-        if method == "POST" and path.startswith("/reports/campaigns"):
-            body = kw["json"]
-            assert body["returnRecordsWithNoMetrics"] is True
-            if path.endswith("/keywords"):
-                cid = int(parts[2])
-                rows = []
-                for g in ADGROUPS.get(cid, []):
-                    for k in KEYWORDS.get(g["id"], []):
-                        days = self.activity.get(k["id"], {})
-                        gran = [{"date": d, "impressions": t * 10, "taps": t, "totalInstalls": 0,
-                                 "localSpend": {"amount": f"{t * 0.5:.2f}", "currency": "USD"}} for d, t in days.items()] or \
-                               [{"date": TODAY.isoformat(), "impressions": 0, "taps": 0, "totalInstalls": 0,
-                                 "localSpend": {"amount": "0", "currency": "USD"}}]          # a record with no metrics
-                        rows.append({"metadata": {"keywordId": k["id"], "keyword": k["text"], "adGroupId": g["id"],
-                                                  "keywordStatus": k["status"]}, "granularity": gran})
-                return Resp({"data": {"reportingDataResponse": {"row": rows}}})
-            return Resp({"data": {"reportingDataResponse": {"row": [
-                {"metadata": {"campaignId": c["id"]}, "granularity": [{"date": TODAY.isoformat(), "impressions": 0, "taps": 0,
-                                                                       "localSpend": {"amount": "0", "currency": "USD"}}]}
-                for c in self.campaigns]}}})
-        raise AssertionError(f"unexpected call {method} {url}")
+        path = url.split("https://api.ads.apple.com/v1", 1)[1]
+        if (method, path) == ("GET", "/acls"):
+            assert "X-AP-Context" not in kw["headers"]
+            return Resp({"result": {"acls": [{"adAccount": {"id": a, "orgId": 1}, "roles": ["API Read Only"]} for a in self.accounts]}})
+        assert kw["headers"]["X-AP-Context"].startswith("adAccountId="), kw["headers"]
+        if method == "GET" and path.startswith("/campaigns/"):
+            return Resp({"result": next(c for c in self.campaigns if c["id"] == int(path.rsplit("/", 1)[1]))})
+        if method == "GET" and path.startswith("/keywords/"):
+            return Resp({"result": next(k for ks in KEYWORDS.values() for k in ks if k["id"] == int(path.rsplit("/", 1)[1]))})
+        if method == "PUT":
+            return Resp({"result": {}})
+        assert method == "POST" and path.endswith("/query"), f"unexpected call {method} {url}"
+        body = kw["json"]
+        where = {f["field"]: int(f["value"]) for f in body.get("filters", [])}
+        if path == "/campaigns/query":
+            items = self.campaigns
+        elif path == "/adgroups/query":
+            if where["campaignId"] in self.fail_adgroups:
+                raise RuntimeError(f"POST {url} -> 500: boom")
+            items = ADGROUPS.get(where["campaignId"], [])
+        elif path == "/keywords/query":
+            items = KEYWORDS.get(where["adGroupId"], [])
+        elif path.startswith("/reports/apps/"):
+            return self.report(path.split("/")[3], body, where)
+        else:
+            raise AssertionError(f"unexpected call {method} {url}")
+        rows, pg = self.page(items, body)
+        return Resp({"result": rows, "pagination": pg})
+
+    def report(self, entity, body, where):
+        assert body["options"] == {"includeRows": ["EMPTY_METRICS"]}
+        t = body["timeRange"]
+        span = (dt.date.fromisoformat(t["end"]) - dt.date.fromisoformat(t["start"])).days + 1
+        assert t["timeZone"] == "ORTZ" and 1 <= span <= 90 and ("granularity" in t) == (span > 1), t
+        if entity == "campaigns":
+            records = [({"id": c["id"], "name": c["name"]}, c["id"]) for c in self.campaigns]
+        else:
+            records = [({"id": k["id"], "text": k["text"], "adGroupId": g["id"], "status": k["status"]}, k["id"])
+                       for g in ADGROUPS.get(where["campaignId"], []) for k in KEYWORDS.get(g["id"], [])]
+
+        def m(n, **extra):
+            return {**extra, "impressions": n * 10, "taps": n, "totalInstalls": 0, "localSpend": {"amount": f"{n * 0.5:.2f}", "currency": "USD"}}
+        items = []
+        for meta, key in records:
+            days = {d: n for d, n in self.activity.get(key, {}).items() if t["start"] <= d <= t["end"]}
+            items.append({"metadata": meta, "totalMetrics": m(sum(days.values())),
+                          **({"granularMetrics": [m(n, date=d) for d, n in days.items()]} if "granularity" in t else {})})
+        rows, pg = self.page(items, body)
+        return Resp({"result": {"rows": rows} if rows else {}, "pagination": pg})     # an empty report has no "rows"
 
 
 class Resp:
@@ -116,16 +134,16 @@ class Resp:
         return self._b
 
 
-def apple(fake, page=1000):
-    env = {"ASA_CLIENT_ID": "c", "ASA_TEAM_ID": "t", "ASA_KEY_ID": "k", "ASA_ORG_ID": ORG, "ASA_PRIVATE_KEY": "x"}
+def apple(fake, page=100, **extra):
+    env = {"ASA_CLIENT_ID": "c", "ASA_TEAM_ID": "t", "ASA_KEY_ID": "k", "ASA_ORG_ID": ORG, "ASA_PRIVATE_KEY": "x", **extra}
     with mock.patch.dict(os.environ, env):
         a = bot.AppleSearchAds()
-    a.PAGE = page
+    a.PAGE = a.REPORT_PAGE = page
     a._token, a._exp = "fake-token", 10 ** 12          # no sign-in round trip in tests
     return a
 
 
-def import_apple(fake, rules=None, page=1000):
+def import_apple(fake, rules=None, page=100):
     """Run the Apple job the way run_sync does; returns (rows, record, campaigns, entities)."""
     rules = rules or bot.Rules()
     a = apple(fake, page)
@@ -161,7 +179,7 @@ class NameMatchingTests(unittest.TestCase):
 
     def test_country_from_name_or_campaign(self):
         r = bot.Rules()
-        intl = CAMPAIGNS[1]["countriesOrRegions"]
+        intl = CAMPAIGNS[1]["targeting"]["countryOrRegion"]["include"]
         self.assertEqual(bot.country_for("NurseBound – PH – Search", "NurseBound", r), "PH")
         self.assertEqual(bot.country_for("NurseBound—PH", "NurseBound", r), "PH")
         self.assertEqual(bot.country_for("NurseBound PH", "NurseBound", r), "PH")   # non-breaking space
@@ -183,7 +201,7 @@ class AppleDiscoveryTests(unittest.TestCase):
                           "2144252473": None})
         kw = {e["name"]: e for (_, t, _), e in ents.items() if t == "keyword"}
         self.assertEqual(set(kw), {"nclex rn", "nclex practice questions", "nurse jobs abroad", "ccrn exam prep"})   # deleted ones left out
-        self.assertEqual(kw["nurse jobs abroad"]["countries"], ",".join(CAMPAIGNS[1]["countriesOrRegions"]))
+        self.assertEqual(kw["nurse jobs abroad"]["countries"], ",".join(CAMPAIGNS[1]["targeting"]["countryOrRegion"]["include"]))
         self.assertEqual(kw["ccrn exam prep"]["campaign_name"], "CCRN – US – Search Results")
         self.assertEqual(ents[("Apple Search Ads", "campaign", "campaign:2144252473")]["status"], "ON_HOLD")
         self.assertFalse([k for k in ents if k[1] == "adgroup" and ents[k]["campaign_id"] == "2144252473"])  # other product: not explored
@@ -198,16 +216,21 @@ class AppleDiscoveryTests(unittest.TestCase):
         self.assertEqual({r["app"] for r in rows}, {"Rapid Nursing Review"})
         self.assertEqual((rec["rows"], rec["activity_rows"]), (2, 2))
         self.assertEqual(ingest.quality(rec), "ok")
-        bodies = [kw["json"] for m, u, kw in fake.calls if m == "POST"]
-        self.assertTrue(bodies and all(b["returnRecordsWithNoMetrics"] is True for b in bodies))
         self.assertIn(("Apple Search Ads", "keyword", "112"), ents)       # its idle neighbour is still listed
 
     def test_campaign_list_is_paginated(self):
         fake = FakeApple()
         _, _, camps, _ = import_apple(fake, page=3)
         self.assertEqual(len(camps), 4)
-        offsets = [kw["params"]["offset"] for m, u, kw in fake.calls if m == "GET" and u.endswith("/campaigns")]
+        offsets = [kw["json"]["pagination"]["offset"] for m, u, kw in fake.calls if u.endswith("/campaigns/query") and "/reports/" not in u]
         self.assertEqual(offsets, [0, 3])
+
+    def test_everything_is_read_when_apple_sends_no_total(self):
+        """Apple may leave totalCount out, so a short page isn't proof of the last one."""
+        fake = FakeApple(activity={112: {TODAY.isoformat(): 3}}, totals=False)
+        rows, _, camps, ents = import_apple(fake, page=1)
+        self.assertEqual((len(camps), [r["entity_id"] for r in rows]), (4, ["112"]))
+        self.assertEqual(len([k for k in ents if k[1] == "keyword"]), 4)
 
     def test_a_listing_error_is_a_warning_not_a_failed_import(self):
         _, rec, camps, ents = import_apple(FakeApple(fail_adgroups={2145127351}))
@@ -222,6 +245,90 @@ class AppleDiscoveryTests(unittest.TestCase):
         _, _, camps, ents = import_apple(FakeApple(), rules=r)
         self.assertIsNone(camps[("Apple Search Ads", "2144252473")]["rule_app"])   # the name rule still says nothing
         self.assertIn(("Apple Search Ads", "adgroup", "41"), ents)
+
+
+class ApplePlatformApiTests(unittest.TestCase):
+    def call(self, fake, fn, **env):
+        with mock.patch.object(bot, "http", fake):
+            return fn(apple(fake, **env))
+
+    def test_ad_account(self):
+        """ASA_ORG_ID when it is an ad account, the only one otherwise, the setting when given; never a guess."""
+        acct = lambda a: a.ad_account_id()                                                                       # noqa: E731
+        self.assertEqual(self.call(FakeApple(accounts=(7, int(ORG))), acct), ORG)
+        self.assertEqual(self.call(FakeApple(accounts=(7,)), acct), "7")
+        fake = FakeApple(accounts=(7, 8))
+        self.assertEqual(self.call(fake, acct, ASA_AD_ACCOUNT_ID="8"), "8")
+        self.assertEqual(fake.calls, [])
+        for accounts in ((7, 8), ()):
+            with self.assertRaisesRegex(RuntimeError, "ASA_AD_ACCOUNT_ID"):
+                self.call(FakeApple(accounts=accounts), acct)
+
+    def test_report_windows(self):
+        """A single day comes back as totals; more than 90 days is split; nothing is missed or counted twice."""
+        day = lambda n: TODAY - dt.timedelta(days=n)                                                             # noqa: E731
+        activity = {111: {day(n).isoformat(): 1 for n in range(0, 91)}}
+        for span, windows in ((1, 1), (2, 1), (90, 1), (91, 2)):
+            fake = FakeApple(activity=activity)
+            rows = [d for _, days in self.call(fake, lambda a: list(a._daily_report(
+                "keywords", day(span - 1), TODAY, [{"field": "campaignId", "operator": "EQUALS", "value": "2145125761"}]))) for d in days]
+            self.assertEqual((len(rows), len({r["date"] for r in rows})), (span, span))
+            self.assertEqual(len([c for c in fake.calls if "/reports/" in c[1]]), windows)
+
+    def test_missing_daily_rows_and_errors_are_not_read_as_zero(self):
+        def broken(method, url, **kw):
+            if url.endswith("/acls"):
+                return FakeApple()(method, url, **kw)
+            return Resp(answer)
+        run = lambda: self.call(broken, lambda a: list(a._daily_report("campaigns", TODAY - dt.timedelta(days=3), TODAY)))  # noqa: E731
+        answer = {"result": {"rows": [{"metadata": {"id": 1}, "totalMetrics": {"taps": 3}}]}}
+        with self.assertRaisesRegex(RuntimeError, "no daily rows"):
+            run()
+        answer = {"error": {"code": "VALIDATION_ERROR", "message": "bad", "details": []}}
+        with self.assertRaisesRegex(RuntimeError, "VALIDATION_ERROR"):
+            run()
+
+    def test_search_terms(self):
+        sent = []
+
+        def fake(method, url, **kw):
+            if url.endswith("/acls"):
+                return FakeApple()(method, url, **kw)
+            sent.append((url, kw["json"]))
+            total = {"impressions": 50, "taps": 5, "totalInstalls": 2, "localSpend": {"amount": "4.50", "currency": "USD"}}
+            rows = [{"metadata": {"searchTermText": "nclex prep", "searchTermSource": "AUTO", "adGroupId": 11, "keyword": {"id": 111, "text": "nclex rn"}},
+                     "totalMetrics": total}, {"metadata": {"searchTermText": None}, "totalMetrics": total}]
+            return Resp({"result": {"rows": rows}, "pagination": {"totalCount": 2}})
+        terms = self.call(fake, lambda a: list(a.search_terms("2145125761", TODAY - dt.timedelta(days=13), TODAY)))
+        self.assertEqual(terms, [{"term": "nclex prep", "source": "AUTO", "keyword": "nclex rn", "adgroup_id": "11",
+                                  "impressions": 50, "taps": 5, "installs": 2.0, "spend": 4.5}])
+        self.assertTrue(sent[0][0].endswith("/reports/apps/searchterms/query"))
+        self.assertNotIn("granularity", sent[0][1]["timeRange"])
+
+    def test_adapter_reads_and_writes(self):
+        from control.adapters import AppleAdapter, desired_reached
+        fake = FakeApple()
+        kw = {"entity_type": "keyword", "entity_id": "111", "campaign_id": "2145125761", "action": "pause_keyword"}
+        camp = {"entity_type": "campaign", "entity_id": "campaign:2145125761", "campaign_id": "2145125761", "currency": "USD"}
+        with mock.patch.object(bot, "http", fake), mock.patch.dict(os.environ, {"DRY_RUN": "false"}):
+            ad = AppleAdapter(apple(fake))
+            self.assertEqual(ad.read_state(kw), {"status": "ENABLED"})
+            state = ad.read_state(camp)
+            self.assertEqual((state["status"], state["daily_budget"], state["currency"]), ("ENABLED", 5.0, "USD"))
+            self.assertTrue(desired_reached({"action": "set_budget", "proposed_value": "5.00"}, state))
+            for p in (kw, {**camp, "action": "pause_campaign"}, {**camp, "action": "set_budget", "proposed_value": "7.5"}):
+                ad.apply(p)
+        sent = [(u.split("/v1", 1)[1], k["json"], k["retries"]) for m, u, k in fake.calls if m == "PUT"]
+        self.assertEqual(sent, [("/keywords/111", {"status": "PAUSED"}, 1), ("/campaigns/2145125761", {"status": "PAUSED"}, 1),
+                                ("/campaigns/2145125761", {"dailyBudget": {"value": {"amount": "7.50", "currency": "USD"}}}, 1)])
+
+    def test_adapter_sends_nothing_under_dry_run(self):
+        from control.adapters import AppleAdapter, DryRunViolation
+        fake = FakeApple()
+        with mock.patch.object(bot, "http", fake), mock.patch.dict(os.environ, {"DRY_RUN": "true"}):
+            with self.assertRaises(DryRunViolation):
+                AppleAdapter(apple(fake)).apply({"action": "pause_campaign", "campaign_id": "2145125761"})
+        self.assertEqual(fake.calls, [])
 
 
 class ZeroMetricItemTests(unittest.TestCase):
@@ -461,7 +568,7 @@ class KeywordsTabTests(unittest.TestCase):
             self.assertEqual((i["taps"], i["installs"], i["spend"]), (0, 0, 0))
             self.assertTrue(i["no_metrics"])
         nb = next(i for i in d["items"] if i["app"] == "NurseBound")
-        self.assertEqual(nb["countries"], CAMPAIGNS[1]["countriesOrRegions"])
+        self.assertEqual(nb["countries"], CAMPAIGNS[1]["targeting"]["countryOrRegion"]["include"])
         self.assertIsNone(nb["country"])
         self.assertEqual({i["app"] for i in self.get("app=NurseBound")["items"]}, {"NurseBound"})
         self.assertEqual([u["campaign_name"] for u in ingest.unmapped(self.con)], ["VitalSync_SearchTab_Awareness_US"])

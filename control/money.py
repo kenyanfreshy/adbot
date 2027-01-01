@@ -9,7 +9,7 @@ Sources checked (2026-10-27):
   * Google Ads API: budgets are CampaignBudget.amount_micros (millionths of the currency unit). The fetched
     Google pages did not state the rounding rule for each currency, so values are rounded to the ISO minor
     unit below and any currency not in that table is refused.
-  * Apple Ads Campaign Management API v5, "Update a Campaign": dailyBudgetAmount is Money
+  * Apple Ads Platform API v1, "Update a Campaign": dailyBudget.value is Money
     {"amount": "<decimal string>", "currency": "<ISO code>"}. Precision per currency isn't documented;
     the ISO minor unit is used and other currencies are refused.
 

@@ -388,7 +388,7 @@ def http(method: str, url: str, *, retries: int = 4, **kw) -> requests.Response:
 
 
 # --------------------------------------------------------------------------- #
-# Apple Search Ads (Campaign Management API v5)
+# Apple Search Ads (Apple Ads Platform API v1, which replaces Campaign Management API v5 on 2027-01-26)
 # --------------------------------------------------------------------------- #
 def _rewrap_pem(raw: str) -> str:
     """Rebuild a PEM key that lost its line breaks in a one-line settings box."""
@@ -416,7 +416,10 @@ def asa_private_key() -> str:
 
 
 class AppleSearchAds:
-    BASE = "https://api.searchads.apple.com/api/v5"
+    BASE = "https://api.ads.apple.com/v1"
+    PAGE = 100              # list endpoints: Apple states no maximum, so stay small
+    REPORT_PAGE = 1000      # report endpoints allow up to 5000
+    MAX_DAYS = 90           # longest window a DAILY report accepts
 
     def __init__(self):
         self.client_id = os.getenv("ASA_CLIENT_ID", "")
@@ -424,6 +427,7 @@ class AppleSearchAds:
         self.key_id = os.getenv("ASA_KEY_ID", "")
         self.org_id = os.getenv("ASA_ORG_ID", "")
         self.private_key = asa_private_key()
+        self._ad_account = os.getenv("ASA_AD_ACCOUNT_ID", "").strip()     # optional; found from the sign-in when blank
         self._token, self._exp = None, 0
 
     @property
@@ -436,76 +440,128 @@ class AppleSearchAds:
         return jwt.encode({"sub": self.client_id, "aud": "https://appleid.apple.com", "iat": now, "exp": now + 86400 * 180, "iss": self.team_id},
                           self.private_key, algorithm="ES256", headers={"kid": self.key_id})
 
-    def headers(self) -> dict:
+    def _auth(self) -> dict:
         if not self._token or time.time() > self._exp - 60:
             r = http("POST", "https://appleid.apple.com/auth/oauth2/token",
                      data={"grant_type": "client_credentials", "client_id": self.client_id, "client_secret": self._client_secret(), "scope": "searchadsorg"},
                      headers={"Content-Type": "application/x-www-form-urlencoded"})
             j = r.json()
             self._token, self._exp = j["access_token"], time.time() + int(j.get("expires_in", 3600))
-        return {"Authorization": f"Bearer {self._token}", "X-AP-Context": f"orgId={self.org_id}", "Content-Type": "application/json"}
+        return {"Authorization": f"Bearer {self._token}", "Content-Type": "application/json"}
 
-    PAGE = 1000
+    def ad_account_id(self) -> str:
+        """The ad account every request is scoped to. What v5 called orgId is an ad account id here, so ASA_ORG_ID is
+        tried first. It never guesses between several accounts: reading or changing the wrong one would be worse than failing."""
+        if not self._ad_account:
+            acls = (self._result(http("GET", f"{self.BASE}/acls", headers=self._auth()).json()) or {}).get("acls") or []
+            ids = [str(x["adAccount"]["id"]) for x in acls if (x.get("adAccount") or {}).get("id") is not None]
+            if str(self.org_id) in ids:
+                self._ad_account = str(self.org_id)
+            elif len(ids) == 1:
+                self._ad_account = ids[0]
+            else:
+                raise RuntimeError("Apple Ads: set ASA_AD_ACCOUNT_ID. This API user can open "
+                                   + (f"ad accounts {', '.join(ids)}" if ids else "no ad account"))
+        return self._ad_account
 
-    def _paged(self, path: str) -> list[dict]:
-        """GET a Campaign Management list endpoint page by page (limit / offset, pagination.totalResults)."""
-        out, offset = [], 0
-        while True:
-            j = http("GET", f"{self.BASE}{path}", params={"limit": self.PAGE, "offset": offset}, headers=self.headers()).json()
-            page = j.get("data") or []
-            out += page
-            total = (j.get("pagination") or {}).get("totalResults")
-            offset += self.PAGE
-            if not page or (total is not None and offset >= int(total)) or (total is None and len(page) < self.PAGE):
-                return out
-
-    def campaigns(self) -> list[dict]:
-        """Every campaign in the org (GET /campaigns): listed whether or not it has served."""
-        return self._paged("/campaigns")
-
-    def adgroups(self, campaign_id) -> list[dict]:
-        return self._paged(f"/campaigns/{campaign_id}/adgroups")
-
-    def targeting_keywords(self, campaign_id, adgroup_id) -> list[dict]:
-        return self._paged(f"/campaigns/{campaign_id}/adgroups/{adgroup_id}/targetingkeywords")
+    def headers(self) -> dict:
+        return {**self._auth(), "X-AP-Context": f"adAccountId={self.ad_account_id()}"}
 
     @staticmethod
-    def supports_keywords(campaign: dict) -> bool:
+    def _result(j: dict):
+        if j.get("error"):
+            raise RuntimeError(f"Apple Ads error: {json.dumps(j['error'])[:300]}")
+        return j.get("result")
+
+    def get(self, path: str, **kw) -> dict:
+        """One object, for example /campaigns/123."""
+        return self._result(http("GET", f"{self.BASE}{path}", headers=self.headers(), **kw).json()) or {}
+
+    def update(self, path: str, changes: dict, **kw) -> None:
+        """PUT with only the fields to change; Apple leaves the rest as they are."""
+        http("PUT", f"{self.BASE}{path}", json=changes, headers=self.headers(), **kw)
+
+    def _query(self, path: str, body: dict, size: int, count: bool = False) -> Iterator[dict]:
+        """Every row of a POST .../query endpoint. The total isn't always returned and a page can be shorter than asked
+        for, so without a total it reads until a page comes back empty."""
+        offset = 0
+        while True:
+            page = {"offset": offset, "pageSize": size, **({"fetchTotalCount": True} if count else {})}
+            j = http("POST", f"{self.BASE}{path}", json={**body, "pagination": page}, headers=self.headers()).json()
+            result = self._result(j)
+            rows = result if isinstance(result, list) else (result or {}).get("rows") or []     # an empty report is {"result": {}}
+            yield from rows
+            offset += len(rows)
+            total = (j.get("pagination") or {}).get("totalCount")
+            if not rows or (total is not None and len(rows) < size and offset >= int(total)):
+                return
+
+    def _list(self, path: str, **filters) -> list[dict]:
+        body = {"filters": [{"field": k, "operator": "EQUALS", "value": int(v)} for k, v in filters.items()]} if filters else {}
+        return list(self._query(path, body, self.PAGE, count=True))
+
+    def campaigns(self) -> list[dict]:
+        """Every campaign in the ad account that isn't deleted, whether or not it has served."""
+        return self._list("/campaigns/query")
+
+    def adgroups(self, campaign_id) -> list[dict]:
+        return self._list("/adgroups/query", campaignId=campaign_id)
+
+    def targeting_keywords(self, adgroup_id) -> list[dict]:
+        return self._list("/keywords/query", adGroupId=adgroup_id)
+
+    @staticmethod
+    def _targets(campaign: dict, name: str) -> list:
+        return ((campaign.get("targeting") or {}).get(name) or {}).get("include") or []
+
+    @classmethod
+    def supports_keywords(cls, campaign: dict) -> bool:
         # Missing or unknown placement metadata must not trigger keyword requests.
-        return "APPSTORE_SEARCH_RESULTS" in (campaign.get("supplySources") or [])
+        return "APPSTORE_SEARCH_RESULTS" in cls._targets(campaign, "supplyPlacement")
 
     @staticmethod
     def _status(x: dict) -> str | None:
         # displayStatus is what the Apple Ads UI shows (RUNNING, ON_HOLD, PAUSED); status is the switch (ENABLED / PAUSED)
-        return x.get("displayStatus") or x.get("servingStatus") or x.get("status")
+        return x.get("displayStatus") or x.get("systemStatus") or x.get("status")
 
     @staticmethod
-    def _report_rows(j: dict) -> list:
-        return (((j.get("data") or {}).get("reportingDataResponse") or {}).get("row")) or []
-
-    @staticmethod
-    def _record_has_metrics(row: dict) -> bool:
-        """With returnRecordsWithNoMetrics=true Apple also returns records that had no activity in the window. Their
-        all-zero days are not loaded as performance (they were never loaded before either; the listing in
-        control.ad_entities is what makes them visible), so the decision engine sees exactly the same rows as before."""
-        for g in row.get("granularity") or []:
-            for k, v in g.items():
-                if k == "date":
-                    continue
-                if isinstance(v, dict):
-                    v = v.get("amount")
-                try:
-                    if float(v or 0):
-                        return True
-                except (TypeError, ValueError):
-                    continue
+    def _has_metrics(m: dict) -> bool:
+        """With EMPTY_METRICS Apple also returns records that had no activity in the window. Those are not loaded as
+        performance (the listing in control.ad_entities is what makes them visible)."""
+        for k, v in m.items():
+            if k == "date":
+                continue
+            if isinstance(v, dict):
+                v = v.get("amount")
+            try:
+                if float(v or 0):
+                    return True
+            except (TypeError, ValueError):
+                continue
         return False
 
-    def _report_body(self, start: dt.date, end: dt.date, offset: int) -> dict:
-        return {"startTime": start.isoformat(), "endTime": end.isoformat(), "granularity": "DAILY", "timeZone": "ORTZ",
-                "returnRecordsWithNoMetrics": True, "returnRowTotals": False,
-                "selector": {"orderBy": [{"field": "localSpend", "sortOrder": "DESCENDING"}],
-                             "pagination": {"offset": offset, "limit": 1000}}}
+    @staticmethod
+    def _measures(m: dict) -> dict:
+        return {"impressions": int(m.get("impressions") or 0), "taps": int(m.get("taps") or 0),
+                "installs": float(m.get("totalInstalls", m.get("tapInstalls", 0)) or 0),
+                "spend": float((m.get("localSpend") or {}).get("amount") or 0)}
+
+    def _daily_report(self, entity: str, start: dt.date, end: dt.date, filters: list | None = None) -> Iterator[tuple[dict, list[dict]]]:
+        """(metadata, one metrics dict per day) for each record with activity, in windows of at most 90 days.
+        A single day can't have a granularity: Apple returns that day as totalMetrics."""
+        while start <= end:
+            stop = min(end, start + dt.timedelta(days=self.MAX_DAYS - 1))
+            span = {"start": start.isoformat(), "end": stop.isoformat(), "timeZone": "ORTZ", **({"granularity": "DAILY"} if stop > start else {})}
+            body = {"timeRange": span, "options": {"includeRows": ["EMPTY_METRICS"]}, **({"filters": filters} if filters else {})}
+            for row in self._query(f"/reports/apps/{entity}/query", body, self.REPORT_PAGE):
+                total, days = row.get("totalMetrics") or {}, row.get("granularMetrics") or []
+                if stop == start:
+                    days = [{**total, "date": start.isoformat()}]
+                elif not days and self._has_metrics(total):
+                    raise RuntimeError(f"Apple Ads {entity} report has totals but no daily rows")     # never lose spend silently
+                if any(self._has_metrics(d) for d in days):
+                    yield row.get("metadata") or {}, days
+            start = stop + dt.timedelta(days=1)
 
     def campaign_rows(self, campaigns: list[dict], start: dt.date, end: dt.date,
                       rules: Rules) -> Iterator[dict]:
@@ -517,32 +573,20 @@ class AppleSearchAds:
         selected = {str(c["id"]): c for c in campaigns}
         if not selected:
             return
-        offset = 0
-        while True:
-            j = http("POST", f"{self.BASE}/reports/campaigns", json=self._report_body(start, end, offset), headers=self.headers()).json()
-            rows = self._report_rows(j)
-            for row in rows:
-                m = row.get("metadata") or {}
-                cid = str(m.get("campaignId"))
-                c = selected.get(cid)
-                if c is None or not self._record_has_metrics(row):
-                    continue  # Search Results are already represented by keyword rows; idle campaigns are listed, not loaded
-                name = c.get("name") or m.get("campaignName") or ""
-                for g in row.get("granularity") or []:
-                    installs = g.get("totalInstalls", g.get("tapInstalls", g.get("installs", 0))) or 0
-                    yield {"date": g.get("date"), "channel": "Apple Search Ads",
-                           "entity_type": "campaign", "entity_id": f"campaign:{cid}",
-                           "keyword": name, "campaign_id": cid, "campaign": name,
-                           "adgroup_id": None, "app": app_for(name, rules),
-                           "status": c.get("status") or m.get("campaignStatus"),
-                           "impressions": int(g.get("impressions") or 0),
-                           "taps": int(g.get("taps") or 0), "installs": float(installs),
-                           "spend": float((g.get("localSpend") or {}).get("amount") or 0),
-                           "currency": (g.get("localSpend") or {}).get("currency") or (c.get("budgetAmount") or {}).get("currency"),
-                           "revenue": None}   # Apple Ads reports no revenue: unknown, never zero
-            if len(rows) < 1000:
-                break
-            offset += 1000
+        for m, days in self._daily_report("campaigns", start, end):
+            cid = str(m.get("id"))
+            c = selected.get(cid)
+            if c is None:
+                continue  # Search Results are already represented by keyword rows
+            name = c.get("name") or m.get("name") or ""
+            for g in days:
+                yield {"date": g.get("date"), "channel": "Apple Search Ads",
+                       "entity_type": "campaign", "entity_id": f"campaign:{cid}",
+                       "keyword": name, "campaign_id": cid, "campaign": name,
+                       "adgroup_id": None, "app": app_for(name, rules),
+                       "status": c.get("status") or m.get("status"), **self._measures(g),
+                       "currency": (g.get("localSpend") or {}).get("currency") or ((c.get("dailyBudget") or {}).get("value") or {}).get("currency"),
+                       "revenue": None}   # Apple Ads reports no revenue: unknown, never zero
 
     def jobs(self, start: dt.date, end: dt.date, rules: Rules) -> list:
         from control.ingest import Job
@@ -550,10 +594,10 @@ class AppleSearchAds:
 
     def listing_rows(self, campaign: dict, rule_app: str | None, managed: bool) -> Iterator[dict]:
         """Marker rows (see control.ingest) for a campaign and, when it belongs to a managed app, its ad groups and
-        targeting keywords, straight from the Campaign Management API: listed even when they have no metrics.
+        targeting keywords, straight from the Platform API: listed even when they have no metrics.
         A listing error for one campaign is reported as a warning; reporting carries on."""
         cid, name = str(campaign["id"]), campaign.get("name") or ""
-        countries = ",".join(str(x).upper() for x in (campaign.get("countriesOrRegions") or [])) or None
+        countries = ",".join(str(x).upper() for x in self._targets(campaign, "countryOrRegion")) or None
         yield {"_campaign_only": True, "campaign_id": cid, "campaign": name, "app": rule_app}
         yield {"_entity": True, "entity_type": "campaign", "entity_id": f"campaign:{cid}", "campaign_id": cid,
                "campaign_name": name, "name": name, "status": self._status(campaign), "countries": countries, "rule_app": rule_app}
@@ -571,7 +615,7 @@ class AppleSearchAds:
             if not self.supports_keywords(campaign):
                 continue
             try:
-                kws = self.targeting_keywords(cid, gid)
+                kws = self.targeting_keywords(gid)
             except Exception as e:  # noqa: BLE001
                 yield {"_warning": f"keywords of ad group {gid} not listed: {str(e)[:120]}"}
                 continue
@@ -585,8 +629,8 @@ class AppleSearchAds:
     def keyword_rows(self, start: dt.date, end: dt.date, rules: Rules) -> Iterator[dict]:
         """Compatibility entry point: one reporting level per campaign.
 
-        Campaigns, ad groups and keywords are discovered from the management API (GET /campaigns, .../adgroups,
-        .../targetingkeywords), not from report rows: a campaign that hasn't served yet has no report rows at all."""
+        Campaigns, ad groups and keywords are discovered from the list endpoints (/campaigns/query,
+        /adgroups/query, /keywords/query), not from report rows: a campaign that hasn't served yet has no report rows at all."""
         campaigns = []
         for campaign in self.campaigns():
             rule_app = app_for(campaign.get("name", ""), rules)
@@ -607,69 +651,35 @@ class AppleSearchAds:
         for c, app in campaigns:
             if not self.supports_keywords(c):
                 continue
-            offset = 0
-            while True:
-                j = http("POST", f"{self.BASE}/reports/campaigns/{c['id']}/keywords", json=self._report_body(start, end, offset),
-                         headers=self.headers()).json()
-                rows = self._report_rows(j)
-                for row in rows:
-                    if not self._record_has_metrics(row):
-                        continue
-                    m = row.get("metadata") or {}
-                    for g in row.get("granularity") or []:
-                        spend = float(((g.get("localSpend") or {}).get("amount")) or 0)
-                        installs = g.get("totalInstalls", g.get("tapInstalls", g.get("installs", 0))) or 0
-                        yield {"date": g.get("date"), "channel": "Apple Search Ads", "entity_type": "keyword",
-                               "entity_id": str(m.get("keywordId")), "keyword": m.get("keyword"),
-                               "campaign_id": str(c["id"]), "campaign": c.get("name"), "adgroup_id": str(m.get("adGroupId")),
-                               "app": app, "status": m.get("keywordStatus") or m.get("keywordDisplayStatus"),
-                               "impressions": int(g.get("impressions") or 0), "taps": int(g.get("taps") or 0),
-                               "installs": float(installs), "spend": spend,
-                               "currency": (g.get("localSpend") or {}).get("currency"), "revenue": None}
-                if len(rows) < 1000:
-                    break
-                offset += 1000
+            for m, days in self._daily_report("keywords", start, end, [{"field": "campaignId", "operator": "EQUALS", "value": str(c["id"])}]):
+                for g in days:
+                    yield {"date": g.get("date"), "channel": "Apple Search Ads", "entity_type": "keyword",
+                           "entity_id": str(m.get("id")), "keyword": m.get("text"),
+                           "campaign_id": str(c["id"]), "campaign": c.get("name"), "adgroup_id": str(m.get("adGroupId")),
+                           "app": app, "status": m.get("status") or m.get("displayStatus"), **self._measures(g),
+                           "currency": (g.get("localSpend") or {}).get("currency"), "revenue": None}
 
     def search_terms(self, campaign_id, start: dt.date, end: dt.date) -> Iterator[dict]:
         """Search terms people typed that showed a campaign's ads (read-only; Search Results campaigns only).
         Totals over the window; Apple leaves low-volume terms out of this report."""
-        offset = 0
-        while True:
-            body = {"startTime": start.isoformat(), "endTime": end.isoformat(), "timeZone": "ORTZ",
-                    "returnRecordsWithNoMetrics": False, "returnRowTotals": True, "returnGrandTotals": False,
-                    "selector": {"orderBy": [{"field": "localSpend", "sortOrder": "DESCENDING"}],
-                                 "pagination": {"offset": offset, "limit": 1000}}}
-            j = http("POST", f"{self.BASE}/reports/campaigns/{campaign_id}/searchterms", json=body, headers=self.headers()).json()
-            rows = self._report_rows(j)
-            for row in rows:
-                m, t = row.get("metadata") or {}, row.get("total") or {}
-                if not t and row.get("granularity"):
-                    t = {"impressions": 0, "taps": 0, "totalInstalls": 0, "localSpend": {"amount": 0}}
-                    for g in row["granularity"]:
-                        for f in ("impressions", "taps", "totalInstalls"):
-                            t[f] += float(g.get(f) or 0)
-                        t["localSpend"]["amount"] += float((g.get("localSpend") or {}).get("amount") or 0)
-                term = m.get("searchTermText")
-                if not term:
-                    continue      # Apple groups low-volume terms without text
-                yield {"term": term, "source": m.get("searchTermSource"), "keyword": m.get("keyword"),
-                       "adgroup_id": str(m.get("adGroupId") or ""), "impressions": float(t.get("impressions") or 0),
-                       "taps": float(t.get("taps") or 0),
-                       "installs": float(t.get("totalInstalls", t.get("tapInstalls", t.get("installs", 0))) or 0),
-                       "spend": float(((t.get("localSpend") or {}).get("amount")) or 0)}
-            if len(rows) < 1000:
-                return
-            offset += 1000
+        body = {"timeRange": {"start": start.isoformat(), "end": end.isoformat(), "timeZone": "ORTZ"},
+                "filters": [{"field": "campaignId", "operator": "EQUALS", "value": str(campaign_id)}]}
+        for row in self._query("/reports/apps/searchterms/query", body, self.REPORT_PAGE):
+            m = row.get("metadata") or {}
+            if m.get("searchTermText"):      # Apple groups low-volume terms without text
+                yield {"term": m["searchTermText"], "source": m.get("searchTermSource"), "keyword": (m.get("keyword") or {}).get("text"),
+                       "adgroup_id": str(m.get("adGroupId") or ""), **self._measures(row.get("totalMetrics") or {})}
 
-    def pause_keyword(self, a: dict) -> None:
+    def pause_keyword(self, a: dict, **kw) -> None:
         if a.get("entity_type") != "keyword":
             raise ValueError("Apple keyword pause requires a keyword entity")
-        http("PUT", f"{self.BASE}/campaigns/{a['campaign_id']}/adgroups/{a['adgroup_id']}/targetingkeywords/bulk",
-             json=[{"id": int(a["entity_id"]), "status": "PAUSED"}], headers=self.headers())
+        self.update(f"/keywords/{int(a['entity_id'])}", {"status": "PAUSED"}, **kw)
 
-    def set_campaign_budget(self, campaign_id: str, daily: float, currency: str = "USD") -> None:
-        http("PUT", f"{self.BASE}/campaigns/{campaign_id}",
-             json={"campaign": {"dailyBudgetAmount": {"amount": f"{daily:.2f}", "currency": currency}}}, headers=self.headers())
+    def pause_campaign(self, campaign_id, **kw) -> None:
+        self.update(f"/campaigns/{int(campaign_id)}", {"status": "PAUSED"}, **kw)
+
+    def set_campaign_budget(self, campaign_id, amount: str, currency: str, **kw) -> None:
+        self.update(f"/campaigns/{int(campaign_id)}", {"dailyBudget": {"value": {"amount": amount, "currency": currency}}}, **kw)
 
 
 # --------------------------------------------------------------------------- #

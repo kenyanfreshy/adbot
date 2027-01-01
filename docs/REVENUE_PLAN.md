@@ -30,7 +30,7 @@ These come from official documentation. Exact field mappings are confirmed again
 | Google Play products, base plans, offers, prices | Android Publisher API `monetization.subscriptions.list`, `…basePlans.offers.list`, `monetization.onetimeproducts.list` | This is how Android prices and product types get verified. |
 | Individual purchase verification | `purchases.subscriptionsv2.get`, `purchases.products.get` plus Real-time Developer Notifications (Pub/Sub) | Read-only: the system never acknowledges, cancels or refunds. |
 | Crashes and ANRs | Play Developer **Reporting** API | This API covers vitals only, **not** money. |
-| Ads | Apple Ads Campaign Management API v5, Google Ads API, Meta Marketing API (TikTok was dropped on 2026-10-28) | Each has its own attribution model. Results are never summed across platforms without deduplication. |
+| Ads | Apple Ads Platform API v1, Google Ads API, Meta Marketing API (TikTok was dropped on 2026-10-28) | Each has its own attribution model. Results are never summed across platforms without deduplication. |
 
 Official references:
 [Download sales and trends reports](https://developer.apple.com/documentation/appstoreconnectapi/get-v1-salesreports) ·

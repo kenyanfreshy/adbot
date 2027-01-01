@@ -82,6 +82,8 @@ services:
         sync: false
       - key: ASA_ORG_ID
         sync: false
+      - key: ASA_AD_ACCOUNT_ID     # optional: only if the API user can open several ad accounts
+        sync: false
       - key: ASA_PRIVATE_KEY       # the PEM text; "\n" escapes are accepted
         sync: false
       # App Store Connect revenue reports (Team API key, Finance role). Read-only.

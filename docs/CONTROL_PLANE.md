@@ -90,14 +90,14 @@ crashed run are released after the lease time.
 ## Campaign discovery
 
 Report endpoints only return rows with activity, so a campaign or keyword that hasn't served yet never appears in
-`ads.ad_performance`. Apple Ads campaigns, ad groups and targeting keywords are therefore listed from the Campaign
-Management API (`GET /api/v5/campaigns`, `.../adgroups`, `.../targetingkeywords`, paginated, `X-AP-Context: orgId=…`)
+`ads.ad_performance`. Apple Ads campaigns, ad groups and targeting keywords are therefore listed from the
+Apple Ads Platform API (`POST /v1/campaigns/query`, `/adgroups/query`, `/keywords/query`, paginated, `X-AP-Context: adAccountId=…`)
 on every import, whatever their metrics:
 
 * every campaign goes into `control.campaign_map` (unmapped ones stay listed for review on the Ads tab);
 * every campaign / ad group / keyword of a managed app goes into `control.ad_entities` (campaign entity ids are
   `campaign:<id>`, keyword ids are Apple's keyword ids, so they line up with report rows);
-* report requests set `returnRecordsWithNoMetrics=true`, but records with no metrics in the window are not loaded
+* report requests ask for `EMPTY_METRICS` rows, but records with no metrics in the window are not loaded
   as performance rows, so the decision engine sees exactly what it saw before;
 * the Keywords tab shows listed keywords (and campaigns with no keywords) with zero metrics. `control.ad_entities`
   is display-only: the decision engine never reads it.
@@ -142,5 +142,5 @@ Limitations: one shared password (no per-user accounts or roles); sessions can't
 Known findings, not fixed (feature scope frozen):
 * **Budget reservations are only safe under the job lease.** Without it, three processes reserved 18 of 10 headroom (check-then-insert race, reproduced by `process_check.py`). Only the lease-holding worker executes today, but `run_cycle()` will execute without a lease if a caller passes none. Fix: a conditional ledger `UPDATE`, and refuse live execution without a lease.
 * **Logout doesn't revoke the session token server-side.** A copied cookie works until it expires (30 days) or the password / `SESSION_SECRET` changes.
-* **Apple Ads Campaign Management API v5 is deprecated and will be sunset on January 26, 2027** (Apple: "Apple Ads Campaign Management API 5" page and the Apple Ads Platform API changelog). Its replacement, the Apple Ads Platform API 1.0 (August 2026), uses `/v1/campaigns/{id}` scoped to an ad account, a campaign `dailyBudget` field, `sharedBudgets` from budget orders, and the same OAuth client-credentials flow with scope `searchadsorg`. The Apple adapter (reporting and writes) must be migrated before then. Whether existing v5 API credentials work unchanged on the new API isn't stated in the pages checked.
+* **Apple Ads moved to the Platform API v1** (Campaign Management API v5 stops on January 26, 2027). Code and tests follow Apple's documentation and its official Python models; nothing has run against the real account yet. Run `python scripts/apple_ads_check.py` with the production credentials before relying on it: it only reads, and compares v5 with v1 day by day while v5 still answers. The ad account is found from the sign-in; set `ASA_AD_ACCOUNT_ID` if the API user can open several. Campaigns deleted in Apple Ads are no longer listed by default, so a deleted, unmapped campaign is not added for review.
 * The v5 Apple budget check doesn't yet block campaigns attached to budget orders.
