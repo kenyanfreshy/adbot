@@ -53,7 +53,7 @@ def _m(v, cur="USD") -> str:
     return f"${v:,.2f}" if cur == "USD" else f"{v:,.2f} {cur}"
 
 
-SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound"}
+SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound", "VitalSync Health Tracker": "VitalSync"}
 STORE = {"apple_app_store": "App Store", "google_play": "Google Play"}
 
 
@@ -100,7 +100,8 @@ def render(f: dict, local: dt.datetime, dry_run: bool, summary: str | None) -> s
         any_app = True
         ret = f" · return {x['return']:.2f}x" if x.get("return") is not None else ""
         paid = f" · {x['paid']} paid" if x.get("paid") is not None else ""
-        L.append(f"{e(SHORT.get(app, app))}: {_m(x.get('proceeds'), cur)} proceeds · {_m(x.get('spend'), cur)} ads{ret}{paid}")
+        late = f" · plus {_m(x['awaiting_gross'], cur)} on Google Play before fees, proceeds not reported yet" if x.get("awaiting_gross") else ""
+        L.append(f"{e(SHORT.get(app, app))}: {_m(x.get('proceeds'), cur)} proceeds · {_m(x.get('spend'), cur)} ads{ret}{paid}{late}")
     if not any_app:
         L.append("No store proceeds or ad spend in the last 7 days.")
     thru = rr.get("store_data_through") or {}

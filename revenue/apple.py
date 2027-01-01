@@ -388,6 +388,8 @@ FIN_COLS = {"start": "start date", "end": "end date", "vendor_id": "vendor ident
             "share": "partner share", "ext_share": "extended partner share", "share_ccy": "partner share currency",
             "sale_or_return": "sales or return", "apple_id": "apple identifier", "country": "country of sale",
             "price": "customer price", "ccy": "customer currency"}
+# FINANCE_DETAIL names these differently from the older per-region file (seen in real reports, 2026)
+FIN_ALIASES = {"start": "transaction date", "end": "transaction date", "vendor_id": "sku", "sale_or_return": "sale or return"}
 FIN_REQUIRED = ("start", "end", "qty", "ext_share", "share_ccy", "apple_id")
 
 
@@ -398,6 +400,7 @@ def parse_finance_detail(data: bytes) -> list[dict]:
         low = [c.strip().lower() for c in line.split("\t")]
         if "extended partner share" in low and "quantity" in low:
             idx = {k: low.index(v) for k, v in FIN_COLS.items() if v in low}
+            idx.update({k: low.index(v) for k, v in FIN_ALIASES.items() if k not in idx and v in low})
             missing = [FIN_COLS[k] for k in FIN_REQUIRED if k not in idx]
             if missing:
                 raise AppleFormatError(f"finance report is missing columns: {', '.join(missing)}")
@@ -491,19 +494,92 @@ def sync_sales(con, client: Client, creds: Creds, today: dt.date, backfill_days:
     return stats
 
 
+def _month_range(y: int, m: int) -> tuple[dt.date, dt.date]:
+    return dt.date(y, m, 1), dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1)
+
+
+def _fiscal_range(ym: str) -> tuple[dt.date, dt.date]:
+    """The calendar month an Apple fiscal period roughly covers: '2026-10' is July 2026."""
+    y, m = map(int, ym.split("-"))
+    return _month_range(*((y, m - 3) if m > 3 else (y - 1, m + 9)))
+
+
+def _report_range(data: bytes, ym: str) -> tuple[dt.date, dt.date]:
+    """The exact dates printed above the table ('Start Date\t06/28/2026'), else the calendar month."""
+    found = {}
+    for line in _text(data).splitlines()[:10]:
+        c = [v.strip() for v in line.split("\t")]
+        if len(c) == 2 and c[0].lower() in ("start date", "end date"):
+            try:
+                found[c[0].lower()] = _date(c[1])
+            except AppleFormatError:
+                return _fiscal_range(ym)
+    if len(found) == 2 and found["start date"] <= found["end date"]:
+        return found["start date"], found["end date"]
+    return _fiscal_range(ym)
+
+
 def fiscal_months(today: dt.date, n: int) -> list[str]:
+    """The last n finished months as Apple fiscal periods, newest first. Apple's year starts in October, so
+    reportDate 2026-10 is the tenth fiscal month: July 2026."""
     out, y, m = [], today.year, today.month
     for _ in range(n):
         m -= 1
         if m == 0:
             y, m = y - 1, 12
-        out.append(f"{y:04d}-{m:02d}")
+        out.append(f"{y:04d}-{m + 3:02d}" if m <= 9 else f"{y + 1:04d}-{m - 9:02d}")
     return out
 
 
+def _finance_lines(rid: str, ym: str, rows: list[dict], matcher: "AppMatcher", now: dt.datetime) -> list[dict]:
+    lines, seen = [], {}
+    for r in rows:
+        q, share = to_decimal(r["qty"]) or Decimal(0), to_decimal(r["ext_share"])
+        if r.get("sale_or_return", "").upper() == "R":      # a return takes money away, however the file signs it
+            q, share = -abs(q), None if share is None else -abs(share)
+        # the file can hold two identical lines (two equal sales on one day): number the repeats so both are kept
+        n = seen[r["_line"]] = seen.get(r["_line"], -1) + 1
+        key = f"{rid}|{r['_line']}" + (f"|{n}" if n else "")
+        lines.append({
+            "financial_key": hashlib.sha256(key.encode("utf-8")).hexdigest(),
+            "source_platform": PLATFORM, "app_id": matcher.match({"apple_id": r["apple_id"], "sku": r.get("vendor_id")}),
+            "source_app_ref": r["apple_id"], "store_product_id": r.get("vendor_id") or None,
+            "currency": r["share_ccy"].upper(), "period_start": _date(r["start"]), "period_end": _date(r["end"]),
+            "reporting_timezone": FINANCE_TZ, "source_report_id": rid, "imported_at": now, "data_status": "finalized",
+            "fiscal_period": ym, "region": "Z1", "territory": (r.get("country") or "").upper() or None,
+            "units": int(q.to_integral_value(rounding=ROUND_HALF_EVEN)),
+            "gross_amount": None,  # customer price is in the customer's currency; never mixed into partner-share currency
+            "proceeds_amount": share,
+        })
+    return lines
+
+
+def reparse_kept_finance(con, matcher: "AppMatcher", stats: dict) -> None:
+    """Read finance files that were archived earlier but not understood (row_count 0). Nothing is downloaded again."""
+    kept = con.execute(
+        f"SELECT f.report_id, b.content_b64 FROM {SCHEMA}.report_files f JOIN {SCHEMA}.report_blobs b ON b.report_id = f.report_id "
+        f"WHERE f.source_platform = '{PLATFORM}' AND f.report_type = 'FINANCE_DETAIL' AND f.row_count = 0 ORDER BY 1").fetchall()
+    for rid, b64 in kept:
+        ym, data = rid.rpartition(":")[2], base64.b64decode(b64)
+        try:
+            lines = _finance_lines(rid, ym, parse_finance_detail(data), matcher, registry.now())
+        except (AppleFormatError, ValueError) as e:
+            log.warning("finance report %s kept but still not parsed: %s", ym, e)
+            continue
+        if not lines:
+            continue
+        start, end = _report_range(data, ym)
+        stats["lines"] += len(lines)
+        stats["reparsed"] += 1
+        stats["inserted"] += insert_rows(con, "financial_reports", lines)
+        con.execute(f"UPDATE {SCHEMA}.report_files SET row_count = ?, period_start = ?, period_end = ? WHERE report_id = ?",
+                    [len(lines), start, end, rid])
+
+
 def sync_finance(con, client: Client, creds: Creds, today: dt.date, months: int = 12) -> dict:
-    stats = {"months_checked": 0, "files": 0, "not_ready": 0, "lines": 0, "inserted": 0, "unparsed": 0}
+    stats = {"months_checked": 0, "files": 0, "not_ready": 0, "lines": 0, "inserted": 0, "unparsed": 0, "reparsed": 0}
     matcher = AppMatcher(con)
+    reparse_kept_finance(con, matcher, stats)
     for i, ym in enumerate(fiscal_months(today, months)):
         rid = f"apple:FINANCE_DETAIL:Z1:MONTHLY:{ym}"
         if _have(con, rid):
@@ -511,12 +587,10 @@ def sync_finance(con, client: Client, creds: Creds, today: dt.date, months: int 
         stats["months_checked"] += 1
         data, why = client.report("/v1/financeReports", {"filter[regionCode]": "Z1", "filter[reportType]": "FINANCE_DETAIL",
                                                          "filter[reportDate]": ym, "filter[vendorNumber]": creds.vendor_number})
-        y, m = map(int, ym.split("-"))
-        start = dt.date(y, m, 1)
-        end = (dt.date(y + (m == 12), m % 12 + 1, 1) - dt.timedelta(days=1))
+        start, end = _fiscal_range(ym) if data is None else _report_range(data, ym)
         now = registry.now()
         if data is None:
-            if i < 2:   # the last two fiscal months may not be published yet
+            if i < 3:   # the last three fiscal months may not be published yet
                 stats["not_ready"] += 1
             else:
                 record_file(con, rid, "FINANCE_DETAIL", "Z1", "MONTHLY", None, start, end, FINANCE_TZ, "finalized", b"", 0, now)
@@ -529,20 +603,7 @@ def sync_finance(con, client: Client, creds: Creds, today: dt.date, months: int 
             stats["unparsed"] += 1
             stats["files"] += 1
             continue
-        lines = []
-        for r in rows:
-            q = to_decimal(r["qty"]) or Decimal(0)
-            lines.append({
-                "financial_key": hashlib.sha256(f"{rid}|{r['_line']}".encode("utf-8")).hexdigest(),
-                "source_platform": PLATFORM, "app_id": matcher.match({"apple_id": r["apple_id"], "sku": r.get("vendor_id")}),
-                "source_app_ref": r["apple_id"], "store_product_id": r.get("vendor_id") or None,
-                "currency": r["share_ccy"].upper(), "period_start": _date(r["start"]), "period_end": _date(r["end"]),
-                "reporting_timezone": FINANCE_TZ, "source_report_id": rid, "imported_at": now, "data_status": "finalized",
-                "fiscal_period": ym, "region": "Z1", "territory": (r.get("country") or "").upper() or None,
-                "units": int(q.to_integral_value(rounding=ROUND_HALF_EVEN)),
-                "gross_amount": None,  # customer price is in the customer's currency; never mixed into partner-share currency
-                "proceeds_amount": to_decimal(r["ext_share"]),
-            })
+        lines = _finance_lines(rid, ym, rows, matcher, now)
         stats["lines"] += len(lines)
         stats["inserted"] += insert_rows(con, "financial_reports", lines)
         record_file(con, rid, "FINANCE_DETAIL", "Z1", "MONTHLY", None, start, end, FINANCE_TZ, "finalized", data, len(lines), now)

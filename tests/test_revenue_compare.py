@@ -84,6 +84,40 @@ class Compare(unittest.TestCase):
         self.assertEqual({r[4]: r[1] for r in out["series"]["rnr_pro"]}, {"apple_app_store": 4, "google_play": 6})
         self.assertEqual(out["stores"], ["apple_app_store", "google_play"])
 
+    def test_free_trial_is_not_a_paid_unit(self):
+        self.add(4, "subscription", 1, 0, app_id="rnr_pro", parent="rnr")      # trial start: $0
+        self.add(3, "subscription", 1, 4.24, app_id="rnr_pro", parent="rnr")
+        rows = compare.compare(self.con, today=TODAY)["series"]["rnr_pro"]
+        self.assertEqual([r[2] for r in rows], [0, 1])
+
+    def play(self, key, day, gross):
+        d = dt.date.fromisoformat(day)
+        self.con.execute(f"INSERT INTO {S}.sales_reports ({', '.join(COLS)}, customer_price, gross_amount) VALUES ({', '.join('?' * (len(COLS) + 2))})",
+                         [key, "google_play", "rnr_pro", "pkg", "USD", d, d, "estimated", "subscription", 1, None, None, "rnr_pro", None,
+                          dt.datetime(2026, 10, 27), "UTC", "google:sales", gross, gross])
+
+    def earn(self, key, day, amount, rid, imported):
+        d = dt.date.fromisoformat(day)
+        cols = ("financial_key", "source_platform", "app_id", "source_app_ref", "currency", "period_start", "period_end", "reporting_timezone", "source_report_id",
+                "imported_at", "data_status", "fiscal_period", "proceeds_amount")
+        self.con.execute(f"INSERT INTO {S}.financial_reports ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                         [key, "google_play", "rnr_pro", "pkg", "USD", d, d, "PT", rid, imported, "finalized", day[:7], amount])
+
+    def test_google_sale_waits_for_the_earnings_report(self):
+        self.play("g1", "2026-09-05", "40.00")
+        self.play("g2", "2026-10-05", "40.00")
+        out = compare.compare(self.con, today=TODAY)
+        self.assertEqual([(a["day"], a["gross"]) for a in out["awaiting"]], [("2026-09-05", 40.0), ("2026-10-05", 40.0)])
+        self.assertEqual([r[3] for r in out["series"]["rnr_pro"]], [None, None])
+        # September's earnings arrive, then Google publishes the month again: only the newest file counts
+        t = dt.datetime(2026, 10, 5)
+        for rid, when in (("e:1", t), ("e:2", t + dt.timedelta(days=1))):
+            self.earn(rid + "c", "2026-09-05", "40.00", rid, when)
+            self.earn(rid + "f", "2026-09-05", "-6.00", rid, when)
+        out = compare.compare(self.con, today=TODAY)
+        self.assertEqual([a["day"] for a in out["awaiting"]], ["2026-10-05"])
+        self.assertEqual([(r[0], r[2], r[3]) for r in out["series"]["rnr_pro"]], [("2026-09-05", 1, 34.0), ("2026-10-05", 1, None)])
+
     def test_window(self):
         self.add(compare.WINDOW_DAYS + 1, "download", 7, app_id="rnr_pro")     # older than the window: left out
         self.add(compare.WINDOW_DAYS, "download", 1, app_id="rnr_pro")

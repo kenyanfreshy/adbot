@@ -62,19 +62,24 @@ def spend_watch(ctx) -> dict:
 
 def real_return(ctx) -> dict:
     import dlt_pipeline as bot
+    from revenue.lines import EXTRA_APPS, LINES, PAID_UNITS, awaiting_proceeds
     from revenue.schema import SCHEMA as REV
     cur = ctx.rules.budget_currency
     end = ctx.today - dt.timedelta(days=1)                      # complete days only
     windows = {"7d": end - dt.timedelta(days=6), "28d": end - dt.timedelta(days=27)}
     names = dict(ctx.con.execute(f"SELECT app_id, bot_app_name FROM {REV}.applications WHERE bot_app_name IS NOT NULL").fetchall())
+    names.update(dict(EXTRA_APPS.values()))                     # reported on, not managed by the ad bot
     store_rows = ctx.con.execute(
-        f"SELECT app_id, CAST(period_start AS VARCHAR) AS d, source_platform, "
+        f"SELECT app_key, CAST(period_start AS VARCHAR) AS d, source_platform, "
         f"  sum(proceeds_amount) FILTER (WHERE proceeds_currency = ? AND transaction_type <> 'refund') AS proceeds, "
         f"  sum(proceeds_amount) FILTER (WHERE proceeds_currency = ? AND transaction_type = 'refund') AS refunds, "
         f"  sum(units) FILTER (WHERE transaction_type = 'download') AS downloads, "
-        f"  sum(units) FILTER (WHERE transaction_type IN ('subscription', 'iap')) AS paid "
-        f"FROM {REV}.sales_reports WHERE app_id IS NOT NULL AND period_start BETWEEN ? AND ? GROUP BY ALL",
+        f"  {PAID_UNITS} AS paid "
+        f"FROM {LINES} WHERE app_key IS NOT NULL AND period_start BETWEEN ? AND ? GROUP BY ALL",
         [cur, cur, windows["28d"], end]).fetchall()
+    sold = {names.get(r[0]) for r in store_rows}
+    apps = list(bot.APPS) + [n for _k, n in EXTRA_APPS.values() if n in sold]
+    awaiting = awaiting_proceeds(ctx.con, windows["28d"], end)
     last_store_day: dict = {}
     for _app, d, store, *_ in store_rows:
         last_store_day[store] = max(last_store_day.get(store, ""), str(d)[:10])
@@ -94,17 +99,23 @@ def real_return(ctx) -> dict:
             if not (s <= str(d)[:10] <= e):
                 continue
             app = names.get(app_id)
-            if app not in bot.APPS:
+            if app not in apps:
                 continue
             g = store.setdefault(app, {"proceeds": 0.0, "downloads": 0, "paid": 0})
             g["proceeds"] += float(proceeds or 0) + float(refunds or 0)     # refunds are negative lines
             g["downloads"] += int(downloads or 0)
             g["paid"] += int(paid or 0)
-        for app in bot.APPS:
+        waiting: dict = {}                                          # Google Play sales whose proceeds aren't reported yet
+        for a in awaiting:
+            if s <= a["day"] <= e and a["currency"] == cur and names.get(a["app_id"]) in apps:
+                app = names[a["app_id"]]
+                waiting[app] = round(waiting.get(app, 0.0) + a["gross"], 2)
+        for app in apps:
             sp, st = round(spend.get(app, 0.0), 2), store.get(app)
             proceeds = round(st["proceeds"], 2) if st else None
             out["apps"].setdefault(app, {})[w] = {
                 "spend": sp, "proceeds": proceeds, "downloads": st["downloads"] if st else None, "paid": st["paid"] if st else None,
+                "awaiting_gross": waiting.get(app),
                 "return": round(proceeds / sp, 2) if (proceeds is not None and sp > 0) else None,
                 "cost_per_paid": round(sp / st["paid"], 2) if (st and st["paid"] and sp > 0) else None}
     return out

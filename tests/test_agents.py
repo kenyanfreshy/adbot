@@ -582,6 +582,33 @@ class PhasesOnDataTests(_OnData):
         self.assertEqual(out["watchdog"]["issues"], [])
         self.assertEqual(out["outcome_tracker"]["measured_now"], 0)
 
+    def test_vitalsync_and_late_google_money_are_reported(self):
+        from revenue.schema import SCHEMA as S
+        cols = ("line_key", "source_platform", "app_id", "source_app_ref", "currency", "period_start", "period_end", "data_status",
+                "transaction_type", "units", "customer_price", "gross_amount", "proceeds_amount", "proceeds_currency", "sku", "parent_ref",
+                "imported_at", "reporting_timezone", "source_report_id")
+        day = TODAY - dt.timedelta(days=2)
+        vs = "vitalsync-health-tracker-00"
+        for i, r in enumerate([("apple_app_store", None, "download", 25, 0, 0, 0, "USD", vs, None),
+                               ("apple_app_store", None, "subscription", 1, 5, 5, 4, "USD", "vs.monthly", vs),
+                               ("apple_app_store", None, "subscription", 1, 0, 0, 0, "USD", "vs.monthly", vs),       # free trial
+                               ("google_play", "rnr_pro", "subscription", 1, 40, 40, None, None, "rnr_pro", None)]):
+            plat, app, ttype, units, price, gross, proceeds, ccy, sku, parent = r
+            self.con.execute(f"INSERT INTO {S}.sales_reports ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})",
+                             [f"x{i}", plat, app, "x", "USD", day, day, "estimated", ttype, units, price, gross, proceeds, ccy, sku, parent,
+                              NOW, "UTC", "r1"])
+        res, t = self.run_team()
+        out = {k: v["output"] for k, v in res["agents"].items()}
+        vital = out["real_return"]["apps"]["VitalSync Health Tracker"]["7d"]
+        self.assertEqual((vital["proceeds"], vital["downloads"], vital["paid"], vital["return"]), (4.0, 25, 1, None))
+        rnr = out["real_return"]["apps"]["Rapid Nursing Review"]["7d"]
+        self.assertEqual((rnr["proceeds"], rnr["paid"], rnr["awaiting_gross"]), (21.0, 3, 40.0))
+        pt = out["profit_tracker"]
+        self.assertEqual(pt["apps"]["VitalSync Health Tracker"]["value_per_download"], 0.16)
+        self.assertNotIn("VitalSync Health Tracker", pt["suggest_value_per_install"])      # the ad bot doesn't manage it
+        self.assertTrue(any(g["store"] == "Google Play" and "USD 40.00 before fees" in g["text"] for g in pt["sync_gaps"]), pt["sync_gaps"])
+        self.assertIn("plus $40.00 on Google Play before fees", t.sent[0] if t.sent else "")
+
     def test_watchdog_announces_once_and_when_cleared(self):
         for cid, seen in (("1", NOW), ("2", NOW - dt.timedelta(days=3))):
             self.con.execute("INSERT INTO control.ad_entities VALUES ('Apple Search Ads', 'campaign', ?, 'org', ?, ?, NULL, ?, 'RUNNING', "

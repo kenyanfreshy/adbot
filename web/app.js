@@ -2,9 +2,9 @@
 (() => {
   "use strict";
   const APPS = ["Rapid Nursing Review", "CCRN Adult", "NurseBound"];
-  const SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound", "Unassigned": "Other"};
+  const SHORT = {"Rapid Nursing Review": "RNR", "CCRN Adult": "CCRN", "NurseBound": "NurseBound", "VitalSync Health Tracker": "VitalSync", "Unassigned": "Other"};
   const COLOR = {"Rapid Nursing Review": "var(--rnr)", "CCRN Adult": "var(--ccrn)", "NurseBound": "var(--nb)", "Unassigned": "var(--ink-4)"};
-  const HEX = {"Rapid Nursing Review": "#ff6a2b", "CCRN Adult": "#2dd4bf", "NurseBound": "#8b5cf6", "Unassigned": "#5f5770"};
+  const HEX = {"Rapid Nursing Review": "#ff6a2b", "CCRN Adult": "#2dd4bf", "NurseBound": "#8b5cf6", "VitalSync Health Tracker": "#FACC15", "Unassigned": "#5f5770"};
   const TITLES = {ads: "Ads", revenue: "Revenue", keywords: "Keywords", studio: "Studio", rules: "Bot rules", trading: "Trading", log: "Bot log"};
 
   const $ = id => document.getElementById(id);
@@ -227,7 +227,9 @@
     const cur1 = T.currencies && T.currencies.length === 1 ? " " + T.currencies[0] : "";
     const usable = C.sources.filter(s => ["imported_activity", "imported_zero"].includes(s.state)).length;
     const connected = C.sources.filter(s => !["not_configured", "unsupported"].includes(s.state)).length;
-    const sm = C.store_money || {}; const est = (sm.estimated || []);
+    const sm = C.store_money || {};
+    // Google's proceeds come only from its monthly earnings report, so a sale can be known before its proceeds are
+    const est = (sm.estimated || []).filter(e => e.proceeds != null).concat((sm.finalized || []).filter(e => e.platform === "google_play"));
     const proceeds = est.length ? est.map(e => `${e.proceeds ?? "—"} ${e.currency}`).join(" · ") : null;
     const tot = (C.pacing && C.pacing.total) || null;
     const queueOpen = C.queue.filter(p => ["proposed", "approved", "uncertain", "executing"].includes(p.status));
@@ -790,7 +792,9 @@
               hue: RACE_HUE[a.app_id] || ["#00C2FF", "#E024C3"], short: RACE_NAME[a.app_id] || a.name};
     });
     const storeTotals = Object.fromEntries(Object.keys(STORE_NAME).map(k => [k, lines.some(l => l.byStore[k] != null) ? lines.reduce((t, l) => t + (l.byStore[k] || 0), 0) : null]));
-    return {days, start, end, lines, storeTotals};
+    // Google Play sales in this range whose proceeds aren't reported yet (USD, before fees)
+    const late = metric !== "proceeds" || storeKey === "apple_app_store" ? [] : (cmp.awaiting || []).filter(a => a.currency === "USD" && a.day >= start && a.day <= end);
+    return {days, start, end, lines, storeTotals, late};
   }
 
   // One app's own graph: its running total, plus one line per store when both stores are shown.
@@ -803,7 +807,7 @@
     if (storeKey === "all" && withRows.length > 1) withRows.forEach(k => {
       lines.push({app_id: `${appId}:${k}`, short: STORE_NAME[k], cum: l.cumByStore[k], total: l.byStore[k], prev: null, byStore: {}, hue: [STORE_HUE[k], STORE_HUE[k]]});
     });
-    return {...rd, lines, storeTotals: {...l.byStore}, focus: l};
+    return {...rd, lines, storeTotals: {...l.byStore}, focus: l, late: rd.late.filter(a => a.app_id === appId)};
   }
 
   // App Store vs Google Play for the chosen metric and range. A store with no rows says why, never 0.
@@ -812,7 +816,7 @@
     const imported = k => (cmp.stores || []).includes(k);
     const sum = keys.reduce((a, k) => a + (t[k] || 0), 0);
     const side = k => `<div class="dl-side" style="--sh:${STORE_HUE[k]}"><small>${STORE_NAME[k]}</small>
-        <b>${t[k] != null ? esc(m.fmt(t[k])) : `<span class="muted">${imported(k) ? esc(m.none) : "Not imported yet"}</span>`}</b>
+        <b>${t[k] != null ? esc(m.fmt(t[k])) : `<span class="muted">${k === "google_play" && rd.late.length ? "Not reported yet" : imported(k) ? esc(m.none) : "Not imported yet"}</span>`}</b>
         ${t[k] != null && sum > 0 ? `<em>${pct(t[k] / sum, 0)}</em>` : ""}</div>`;
     const bar = sum > 0 ? `<div class="dl-bar" role="img" aria-label="${keys.map(k => `${STORE_NAME[k]} ${t[k] != null ? m.fmt(t[k]) : "no data"}`).join(", ")}">
         ${keys.map(k => `<i style="--sh:${STORE_HUE[k]};flex-grow:${t[k] || 0}"></i>`).join("")}</div>` : `<div class="dl-bar empty"></div>`;
@@ -880,7 +884,7 @@
     const el = $("raceBrief"); if (!el) return;
     const m = RACE_METRIC[st.metric], lead = rd.lines.filter(l => l.total != null).sort((a, b) => b.total - a.total)[0];
     const t = rd.storeTotals, imported = k => (cmp.stores || []).includes(k);
-    const val = k => t[k] != null ? `<b>${esc(m.fmt(t[k]))}</b>` : `<b class="nil">${imported(k) ? "NONE" : "NOT IMPORTED"}</b>`;
+    const val = k => t[k] != null ? `<b>${esc(m.fmt(t[k]))}</b>` : `<b class="nil">${k === "google_play" && rd.late.length ? "NOT REPORTED" : imported(k) ? "NONE" : "NOT IMPORTED"}</b>`;
     const scope = `${m.label.toLowerCase()} · ${st.range} days${st.store !== "all" ? " · " + STORE_NAME[st.store] : ""}`;
     el.innerHTML = `<div class="idr"><span>Leader</span>${lead ? `<b style="color:${lead.hue[1]}">${esc(lead.short)} · ${esc(m.fmt(lead.total))}</b>` : `<b class="nil">${esc(m.none.toUpperCase())}</b>`}</div>
       <div class="idr"><span>App Store</span>${val("apple_app_store")}</div>
@@ -916,7 +920,7 @@
       <div class="rc-stage"><div class="rc-read" aria-live="polite" hidden></div>${raceSvg(shown, st.metric, animate)}</div>
       ${st.store === "all" ? raceDuel(shown, st.metric, cmp) : ""}
       <ol class="rs-list">${raceStandings(rd, st.metric, st.store, st.view)}</ol>
-      <p class="rc-note">Running totals from App Store${hasPlay ? " and Google Play" : ""} reports${cmp.estimated ? ", estimated until the stores' finance reports settle" : ""}. ${!hasPlay ? "Google Play figures appear once its reports import. " : ""}${st.metric === "downloads" ? "Downloads are first-time downloads on the App Store and daily user installs on Google Play. " : ""}${st.metric === "proceeds" ? "Proceeds in USD only" + (cmp.other_currency_rows ? ` (${num(cmp.other_currency_rows)} rows in other currencies left out)` : "") + ". " : ""}${(cmp.extra_apps || []).length ? "VitalSync is compared here but isn't run by the ad bot." : ""}</p>`;
+      <p class="rc-note">Running totals from App Store${hasPlay ? " and Google Play" : ""} reports${cmp.estimated ? ", estimated until the stores' finance reports settle" : ""}. ${cmp.apple_confirmed_through ? `Apple has confirmed sales through ${esc(dayLabel(cmp.apple_confirmed_through))}. ` : ""}${shown.late.length ? `<b>Not in Proceeds yet: ${esc(money(shown.late.reduce((t, a) => t + a.gross, 0)))} of Google Play sales, before Google's fee.</b> Google's monthly earnings report hasn't been imported. ` : ""}${!hasPlay ? "Google Play figures appear once its reports import. " : ""}${st.metric === "downloads" ? "Downloads are first-time downloads on the App Store and daily user installs on Google Play. " : ""}${st.metric === "proceeds" ? "Proceeds in USD only" + (cmp.other_currency_rows ? ` (${num(cmp.other_currency_rows)} rows in other currencies left out)` : "") + ". " : ""}${st.metric === "paid" ? "Free trials aren't counted as paid. " : ""}${(cmp.extra_apps || []).length ? "VitalSync is compared here but isn't run by the ad bot." : ""}</p>`;
     host.querySelectorAll("[data-metric]").forEach(b => b.onclick = () => { store.set("adbot-race", {...st, metric: b.dataset.metric}); mountRace(d, true); });
     host.querySelectorAll("[data-range]").forEach(b => b.onclick = () => { store.set("adbot-race", {...st, range: +b.dataset.range}); mountRace(d, true); });
     host.querySelectorAll("[data-store]").forEach(b => b.onclick = () => { store.set("adbot-race", {...st, store: b.dataset.store}); mountRace(d, true); });
