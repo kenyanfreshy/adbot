@@ -11,7 +11,6 @@ DRY_RUN=false and a mode that allows them (see control.engine).
 """
 from __future__ import annotations
 
-import json
 from typing import Optional
 
 from . import money
@@ -117,25 +116,19 @@ class LiveAdapter:
 
 
 class AppleAdapter(LiveAdapter):
-    """Apple Ads Campaign Management API v5 (PUT /api/v5/campaigns/{id}). Apple has announced v5 is sunset on
-    2027-01-26 in favour of the Apple Ads Platform API; this adapter must be migrated before then."""
+    """Apple Ads Platform API v1 (PUT /v1/campaigns/{id} and /v1/keywords/{id}, sending only the changed field)."""
     name = "apple"
 
     def __init__(self, client):
         self.c = client
 
     def read_state(self, p):
-        from dlt_pipeline import http
         if p["entity_type"] == "keyword":
-            m = _m(p)
-            j = http("GET", f"{self.c.BASE}/campaigns/{p['campaign_id']}/adgroups/{m.get('adgroup_id')}/targetingkeywords/{p['entity_id']}",
-                     headers=self.c.headers(), retries=2).json()
-            return {"status": (j.get("data") or {}).get("status")}
-        j = http("GET", f"{self.c.BASE}/campaigns/{p['campaign_id']}", headers=self.c.headers(), retries=2).json()
-        d = j.get("data") or {}
-        dba = d.get("dailyBudgetAmount") or {}
-        return {"status": d.get("status"), "daily_budget": float(dba["amount"]) if dba.get("amount") not in (None, "") else None,
-                "currency": dba.get("currency"), "budget_level": "campaign", "deleted": d.get("deleted")}
+            return {"status": self.c.get(f"/keywords/{int(p['entity_id'])}", retries=2).get("status")}
+        d = self.c.get(f"/campaigns/{int(p['campaign_id'])}", retries=2)
+        budget = (d.get("dailyBudget") or {}).get("value") or {}
+        return {"status": d.get("status"), "daily_budget": float(budget["amount"]) if budget.get("amount") not in (None, "") else None,
+                "currency": budget.get("currency"), "budget_level": "campaign", "deleted": d.get("deleted")}
 
     def budget_check(self, p, pre):
         r = []
@@ -150,21 +143,14 @@ class AppleAdapter(LiveAdapter):
         return r
 
     def apply(self, p):
-        from dlt_pipeline import http
         self._guard()
         try:
             if p["action"] == "pause_keyword":
-                m = _m(p)
-                http("PUT", f"{self.c.BASE}/campaigns/{p['campaign_id']}/adgroups/{m.get('adgroup_id')}/targetingkeywords/bulk",
-                     json=[{"id": int(p["entity_id"]), "status": "PAUSED"}], headers=self.c.headers(), retries=1)
+                self.c.pause_keyword(p, retries=1)
             elif p["action"] == "pause_campaign":
-                http("PUT", f"{self.c.BASE}/campaigns/{p['campaign_id']}", json={"campaign": {"status": "PAUSED"}},
-                     headers=self.c.headers(), retries=1)
+                self.c.pause_campaign(p["campaign_id"], retries=1)
             elif p["action"] == "set_budget":
-                cur = p["currency"]
-                http("PUT", f"{self.c.BASE}/campaigns/{p['campaign_id']}",
-                     json={"campaign": {"dailyBudgetAmount": {"amount": money.apple_amount(p["proposed_value"], cur), "currency": cur}}},
-                     headers=self.c.headers(), retries=1)
+                self.c.set_campaign_budget(p["campaign_id"], money.apple_amount(p["proposed_value"], p["currency"]), p["currency"], retries=1)
             else:
                 raise UnsupportedAction(p["action"])
         except (UnsupportedAction, DryRunViolation, money.CurrencyUnsupported):
@@ -309,16 +295,6 @@ class GoogleAdapter(LiveAdapter):
             if "DEADLINE_EXCEEDED" in str(e) or "UNAVAILABLE" in str(e):
                 raise AmbiguousResult(str(e)[:300])
             raise
-
-
-def _m(p) -> dict:
-    m = p.get("metrics") or {}
-    if isinstance(m, str):
-        try:
-            m = json.loads(m)
-        except ValueError:
-            m = {}
-    return m
 
 
 def live_adapters() -> dict:

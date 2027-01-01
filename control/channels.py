@@ -3,7 +3,7 @@ What each ad platform integration can actually report and do. The decision engin
 instead of applying one platform's keyword logic everywhere.
 
 Facts behind it (official docs; re-check before enabling live writes):
-  * Apple Ads Campaign Management API v5 reports taps and tap-through installs per keyword or campaign,
+  * Apple Ads Platform API v1 reports taps and tap-through installs per keyword or campaign,
     in the campaign's currency (localSpend). It reports no revenue.
   * Meta Marketing API insights report spend, link clicks and 'actions'/'action_values' per ad set,
     in the ad account's currency (account_currency). Purchase values appear only when an app purchase
