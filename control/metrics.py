@@ -91,9 +91,11 @@ def store_money(con, start: dt.date, end: dt.date) -> dict:
     """Store-reported money between two dates, per platform and currency. Nothing is converted."""
     out = {"estimated": [], "refunds": [], "finalized": [], "available": False}
     try:
+        from revenue.lines import CURRENT_EARNINGS
         for plat, cur, gross, proc, units in con.execute(
                 "SELECT source_platform, coalesce(proceeds_currency, currency), sum(gross_amount), sum(proceeds_amount), sum(units) "
-                "FROM revenue.sales_reports WHERE period_start BETWEEN ? AND ? AND transaction_type <> 'refund' GROUP BY 1, 2",
+                "FROM revenue.sales_reports WHERE period_start BETWEEN ? AND ? AND transaction_type <> 'refund' "
+                "GROUP BY 1, 2 HAVING count(gross_amount) + count(proceeds_amount) > 0",   # Google install counts carry no money
                 [start, end]).fetchall():
             out["estimated"].append({"platform": plat, "currency": cur, "gross": _s(gross), "proceeds": _s(proc), "units": int(units or 0)})
         for plat, cur, gross, proc in con.execute(
@@ -103,7 +105,7 @@ def store_money(con, start: dt.date, end: dt.date) -> dict:
             out["refunds"].append({"platform": plat, "currency": cur, "gross": _s(gross), "proceeds": _s(proc)})
         for plat, cur, proc, period in con.execute(
                 "SELECT source_platform, currency, sum(proceeds_amount), fiscal_period FROM revenue.financial_reports "
-                "WHERE period_end >= ? AND period_start <= ? GROUP BY 1, 2, 4", [start, end]).fetchall():
+                f"WHERE period_end >= ? AND period_start <= ? AND (source_platform <> 'google_play' OR ({CURRENT_EARNINGS})) GROUP BY 1, 2, 4", [start, end]).fetchall():
             out["finalized"].append({"platform": plat, "currency": cur, "proceeds": _s(proc), "fiscal_period": period})
     except Exception:  # noqa: BLE001 - revenue schema not there yet
         return out

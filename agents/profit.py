@@ -66,21 +66,32 @@ def score_ads(rows: list[dict], vpd: dict, resolve, cur: str) -> list[dict]:
 
 def profit_tracker(ctx) -> dict:
     import dlt_pipeline as bot
+    from revenue.lines import EXTRA_APPS, LINES, awaiting_proceeds
     from revenue.schema import SCHEMA as REV
     from .money import _resolve
     con, cur = ctx.con, ctx.rules.budget_currency
     end = ctx.today - dt.timedelta(days=1)
     start90, start28 = end - dt.timedelta(days=89), end - dt.timedelta(days=27)
     names = dict(con.execute(f"SELECT app_id, bot_app_name FROM {REV}.applications WHERE bot_app_name IS NOT NULL").fetchall())
+    names.update(dict(EXTRA_APPS.values()))                     # reported on, not managed by the ad bot
     store_rows = con.execute(
-        f"SELECT app_id, proceeds_currency, transaction_type, units, proceeds_amount FROM {REV}.sales_reports "
-        f"WHERE app_id IS NOT NULL AND period_start BETWEEN ? AND ?", [start90, end]).fetchall()
-    vpd = value_per_download(store_rows, names, list(bot.APPS), cur)
+        f"SELECT app_key, proceeds_currency, transaction_type, units, proceeds_amount FROM {LINES} "
+        f"WHERE app_key IS NOT NULL AND period_start BETWEEN ? AND ?", [start90, end]).fetchall()
+    sold = {names.get(r[0]) for r in store_rows}
+    apps = list(bot.APPS) + [n for _k, n in EXTRA_APPS.values() if n in sold]
+    vpd = value_per_download(store_rows, names, apps, cur)
 
     gaps = []
+    waiting: dict = {}
+    for a in awaiting_proceeds(con, start90, end):
+        w = waiting.setdefault(a["currency"], [0, 0.0])
+        w[0], w[1] = w[0] + a["units"], w[1] + a["gross"]
+    for ccy, (n, gross) in sorted(waiting.items()):
+        gaps.append({"store": "Google Play", "text": f"Google Play: {n} sale{'' if n == 1 else 's'} ({ccy} {gross:,.2f} before fees) with no "
+                                                     "proceeds yet. Google reports them in its monthly earnings file, which isn't imported"})
     for platform, last_money, last_any, money_lines in con.execute(
             f"SELECT source_platform, max(period_start) FILTER (WHERE proceeds_amount IS NOT NULL), max(period_start), "
-            f"count(*) FILTER (WHERE proceeds_amount IS NOT NULL) FROM {REV}.sales_reports GROUP BY 1").fetchall():
+            f"count(*) FILTER (WHERE proceeds_amount IS NOT NULL) FROM {REV}.sales_reports WHERE source_platform <> 'google_play' GROUP BY 1").fetchall():
         store = {"apple_app_store": "App Store", "google_play": "Google Play"}.get(platform, platform)
         if not money_lines:
             gaps.append({"store": store, "text": f"{store} reports units but no proceeds yet (the money report isn't imported or parsed)"})
@@ -97,7 +108,7 @@ def profit_tracker(ctx) -> dict:
 
     set_vpi = (ctx.rules.value_per_install or {})
     suggest = {app: v["value_per_download"] for app, v in vpd.items()
-               if v["value_per_download"] and v["confidence"] == "ok" and not float(set_vpi.get(app) or 0)}
+               if app in bot.APPS and v["value_per_download"] and v["confidence"] == "ok" and not float(set_vpi.get(app) or 0)}
     totals = {"spend": round(sum(a["spend"] for a in ads), 2),
               "est_value": round(sum(a["est_value"] or 0 for a in ads), 2)}
     totals["est_return"] = round(totals["est_value"] / totals["spend"], 2) if totals["spend"] else None

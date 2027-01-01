@@ -97,7 +97,8 @@ Official references:
   - Amounts are units × per-unit price or proceeds. Refunds stay negative, and proceeds keep their own currency.
   - Rows are matched to apps only by the Apple ID, the app SKU learned from its download rows, or a bundle-ID prefix. Titles are never used.
   - Unmatched rows are kept, and the job is marked *partial*.
-- **Finance, once a day:** fetches the `FINANCE_DETAIL` report (region Z1) for the last 12 fiscal months. It's parsed when the header row is recognized. Otherwise the file is archived and flagged, and nothing is guessed.
+- **Finance, once a day:** fetches the `FINANCE_DETAIL` report (region Z1) for the last 12 fiscal months. Apple's fiscal year starts in October, so its `2026-10` is July 2026. It's parsed when the header row is recognized. Otherwise the file is archived and flagged, and nothing is guessed; the archived copy is read again on later runs, so a parser fix needs no new download.
+- **One definition of revenue** (`revenue/lines.py`): every screen and agent reads the same lines. Free trials aren't paid units. Google Play proceeds come from its monthly earnings report, and sales still waiting for it are listed as such, never shown as $0. VitalSync is reported on but not managed by the ad bot.
 - **Record-keeping:**
   - Every file is archived (`report_blobs`).
   - Every run is logged (`synchronization_jobs`, `audit_logs`).

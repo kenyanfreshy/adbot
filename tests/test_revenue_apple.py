@@ -318,6 +318,8 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(res["finance"]["inserted"], 1)
         r = q(con, f"SELECT app_id, units, proceeds_amount, currency, data_status, gross_amount FROM {S}.financial_reports")[0]
         self.assertEqual((r[0], int(r[1]), Decimal(str(r[2])), r[3], r[4], r[5]), ("rnr_pro", 5, Decimal("34.95"), "USD", "finalized", None))
+        self.assertEqual(q(con, f"SELECT CAST(period_start AS VARCHAR) FROM {S}.report_files WHERE report_type = 'FINANCE_DETAIL' AND row_count > 0")[0][0][:10],
+                         apple._fiscal_range(month)[0].isoformat())
         # a layout we don't recognise is archived, not guessed
         con2 = setup_con()
         res2 = self.run_sync(con2, FakeApple(finance={month: gzip.compress(b"Some\tOther\tLayout\n1\t2\t3\n")}))
@@ -325,6 +327,36 @@ class SyncTests(unittest.TestCase):
         self.assertEqual(q(con2, f"SELECT count(*) FROM {S}.financial_reports")[0][0], 0)
         self.assertEqual(q(con2, f"SELECT count(*) FROM {S}.report_blobs")[0][0], 1)
         self.assertEqual(q(con2, f"SELECT status FROM {S}.synchronization_jobs")[0][0], "partial")
+
+    DETAIL = "\n".join([
+        "Vendor Name\tA Developer", "Start Date\t06/28/2026", "End Date\t08/01/2026",
+        "Transaction Date\tSettlement Date\tApple Identifier\tSKU\tTitle\tDeveloper Name\tProduct Type Identifier\tCountry of Sale\tQuantity\t"
+        "Partner Share\tExtended Partner Share\tPartner Share Currency\tCustomer Price\tCustomer Currency\tSale or Return\tPromo Code\tOrder Type\tRegion",
+        *["07/24/2026\t07/28/2026\t6470009999\trnr.pro.monthly\tMonthly\t\tIAY\tUS\t1\t7.00\t7.00\tUSD\t9.990\tUSD\tS\t\t\tCA"] * 2,   # two equal sales
+        "07/25/2026\t07/29/2026\t6470009999\trnr.pro.monthly\tMonthly\t\tIAY\tUS\t1\t7.00\t7.00\tUSD\t9.990\tUSD\tR\t\t\tCA",
+        "Country Of Sale\tPartner Share Currency\tQuantity\tExtended Partner Share", "US\tUSD\t1\t7.00"]).encode()
+
+    def test_finance_detail_transaction_layout_and_kept_files(self):
+        con = setup_con()
+        month = apple.fiscal_months(TODAY, 3)[2]
+        # archived by an older version that couldn't read it: read from the stored copy, without a download
+        apple.record_file(con, f"apple:FINANCE_DETAIL:Z1:MONTHLY:{month}", "FINANCE_DETAIL", "Z1", "MONTHLY", None, dt.date(2026, 10, 1),
+                          dt.date(2026, 10, 31), apple.FINANCE_TZ, "finalized", self.DETAIL, 0, dt.datetime(2026, 11, 1))
+        res = self.run_sync(con, FakeApple())
+        self.assertEqual((res["finance"]["reparsed"], res["finance"]["inserted"]), (1, 3))
+        rows = q(con, f"SELECT CAST(period_start AS VARCHAR), units, proceeds_amount FROM {S}.financial_reports ORDER BY 1, 3")
+        self.assertEqual([(r[0][:10], int(r[1]), Decimal(str(r[2]))) for r in rows],
+                         [("2026-07-24", 1, Decimal("7")), ("2026-07-24", 1, Decimal("7")), ("2026-07-25", -1, Decimal("-7"))])
+        f = q(con, f"SELECT CAST(period_start AS VARCHAR), CAST(period_end AS VARCHAR), row_count FROM {S}.report_files WHERE row_count > 0")[0]
+        self.assertEqual((f[0][:10], f[1][:10], int(f[2])), ("2026-06-28", "2026-08-01", 3))
+        stats = {"lines": 0, "reparsed": 0, "inserted": 0}
+        apple.reparse_kept_finance(con, apple.AppMatcher(con), stats)
+        self.assertEqual(stats["reparsed"], 0)                                     # once read, not read again
+
+    def test_fiscal_months(self):
+        self.assertEqual(apple.fiscal_months(dt.date(2027, 1, 15), 4), ["2027-03", "2027-02", "2027-01", "2026-12"])
+        self.assertEqual(apple._fiscal_range("2026-10"), (dt.date(2026, 7, 1), dt.date(2026, 7, 31)))
+        self.assertEqual(apple._fiscal_range("2027-03"), (dt.date(2026, 12, 1), dt.date(2026, 12, 31)))
 
 
 if __name__ == "__main__":
